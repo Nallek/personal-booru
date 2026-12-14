@@ -1,0 +1,7 @@
+[build]
+jobs = 4
+
+[env]
+# Compile bundled libsqlite3 with SQLITE_TEMP_STORE=3 (memory-only temp tables/indexes)
+LIBSQLITE3_FLAGS = "-DSQLITE_TEMP_STORE=3"
+CFLAGS = "-DSQLITE_TEMP_STORE=3"

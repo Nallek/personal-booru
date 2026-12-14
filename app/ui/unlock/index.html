@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Personal Booru — Unlock</title>
+  <link rel="stylesheet" href="unlock.css" />
+</head>
+<body>
+  <main class="unlock-shell">
+    <header class="brand-head">
+      <div class="brand-emblem" aria-hidden="true">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="4" y="11" width="16" height="10" rx="2"/>
+          <path d="M8 11V7a4 4 0 0 1 8 0v4"/>
+        </svg>
+      </div>
+      <div>
+        <h1>Personal Booru</h1>
+        <p class="sub">Private, encrypted offline media vaults. Select a vault or create a new one.</p>
+      </div>
+    </header>
+
+    <div id="winfsp-banner" class="winfsp-banner" hidden>
+      <div class="wf-copy">
+        <strong>WinFsp driver needed once</strong>
+        <span id="winfsp-msg">Required to mount encrypted vaults as private virtual drives.</span>
+      </div>
+      <button type="button" id="btn-install-winfsp" class="sm primary">Install WinFsp</button>
+    </div>
+
+    <section class="panel">
+      <div class="row-head">
+        <h2>Your Vaults</h2>
+        <div class="btn-group">
+          <button id="btn-browse" type="button">Open File…</button>
+          <button id="btn-new" type="button" class="ghost">+ New Vault</button>
+        </div>
+      </div>
+      <ul id="container-list" class="container-list"></ul>
+      <div id="empty-hint" class="muted" hidden>No vaults yet. Click <strong>Open File…</strong> or <strong>+ New Vault</strong> to get started.</div>
+
+      <div id="unlock-form-panel" hidden>
+        <hr class="divider" />
+        <h2 id="form-title" style="margin-bottom:10px">Unlock Vault</h2>
+        <div id="selected-path" class="path-label" hidden></div>
+        <form id="unlock-form" autocomplete="off">
+          <div class="pw-wrap">
+            <input id="pw-input" type="password" placeholder="Enter vault password" required autofocus />
+            <button type="button" id="btn-pw-toggle" class="pw-toggle" title="Show or hide password">Show</button>
+          </div>
+          <div id="pw-confirm-wrap" class="pw-wrap" hidden>
+            <input id="pw-confirm" type="password" placeholder="Confirm vault password" />
+          </div>
+          <div id="decoy-create-wrap" class="decoy-box" hidden>
+            <label class="decoy-toggle">
+              <input id="decoy-enable" type="checkbox" />
+              <span>Add decoy vault (alternate password)</span>
+            </label>
+            <div id="decoy-fields" class="decoy-fields" hidden>
+              <div class="pw-wrap">
+                <input id="decoy-pw" type="password" placeholder="Decoy vault password (must differ)" />
+              </div>
+              <div class="pw-wrap">
+                <input id="decoy-pw-confirm" type="password" placeholder="Confirm decoy password" />
+              </div>
+              <label class="decoy-theme-row">
+                <span class="muted">Decoy theme</span>
+                <select id="decoy-theme">
+                  <option value="cats">Cats</option>
+                  <option value="nature">Nature</option>
+                  <option value="sfw-assorted">SFW Assorted</option>
+                  <option value="sfw-anime">SFW Anime / Manga</option>
+                </select>
+              </label>
+              <div class="decoy-hint">Entering the decoy password opens an independent SFW vault with this theme; your real files remain completely hidden and untouched.</div>
+            </div>
+          </div>
+          <div id="caps-hint" class="caps-hint" hidden>Caps Lock is on.</div>
+          <div class="form-actions">
+            <button type="submit" id="btn-submit" class="primary">Unlock</button>
+            <button type="button" id="btn-cancel" hidden>Cancel</button>
+          </div>
+        </form>
+        <div id="status-msg" class="status-msg"></div>
+
+        <div id="unlock-drop-section" hidden>
+          <div class="or-divider"><span>or add without unlocking</span></div>
+          <div id="locked-dropzone" class="locked-dropzone" tabindex="0" role="button" title="Drop files or folders here to encrypt directly into the selected vault without unlocking">
+            <div class="ldz-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                <polyline points="17 8 12 3 7 8"/>
+                <line x1="12" y1="3" x2="12" y2="15"/>
+              </svg>
+            </div>
+            <div class="ldz-copy">
+              <strong>Drop files or folders here <span id="unlock-pending-pill" class="pending-pill" hidden></span></strong>
+              <span>Sealed directly into this vault — password not required</span>
+            </div>
+            <div class="ldz-btns">
+              <button type="button" id="btn-drop-files" class="sm ghost">Files…</button>
+              <button type="button" id="btn-drop-folder" class="sm ghost">Folder…</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="drag-overlay" class="drag-overlay" hidden>
+    <div class="drag-overlay-box">
+      <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+        <polyline points="17 8 12 3 7 8"/>
+        <line x1="12" y1="3" x2="12" y2="15"/>
+      </svg>
+      <strong id="drag-overlay-title">Drop to encrypt into vault</strong>
+      <span>Configure pre-tags &amp; copy/move before sealing — stays locked</span>
+    </div>
+  </div>
+
+  <div id="drop-modal" class="drop-modal-backdrop" hidden>
+    <div class="drop-modal" role="dialog" aria-modal="true" aria-labelledby="dm-title">
+      <div class="dm-head">
+        <div>
+          <h3 id="dm-title">Add to Locked Vault</h3>
+          <div id="dm-sub" class="dm-sub"></div>
+        </div>
+        <span class="sealed-pill" title="Encrypted with the vault's public key — no password needed">Stays locked</span>
+      </div>
+
+      <div id="dm-samples" class="dm-samples"></div>
+
+      <div id="dm-config" class="dm-body">
+        <div class="dm-row-between">
+          <span class="dm-label">Import mode</span>
+          <div class="seg-tabs">
+            <button type="button" id="dm-mode-copy" class="seg-tab active">Copy</button>
+            <button type="button" id="dm-mode-move" class="seg-tab">Move (delete)</button>
+          </div>
+        </div>
+        <div id="dm-move-warn" class="dm-warn" hidden>
+          Originals are permanently deleted (skipping Recycle Bin) after sealing. Duplicates are always kept.
+        </div>
+
+        <div class="dm-field">
+          <div class="dm-row-between">
+            <label for="dm-pretags" class="dm-label">Pre-tags <span class="muted">(optional · applied on unlock)</span></label>
+            <span class="dm-hint-code"><code>artist:</code> <code>character:</code> <code>series:</code></span>
+          </div>
+          <input id="dm-pretags" type="text" autocomplete="off" placeholder="e.g. from_phone artist:wlop series:favorites" />
+          <div id="dm-chips" class="dm-chips"></div>
+        </div>
+
+        <div class="dm-field">
+          <label for="dm-subfolder" class="dm-label">Subfolder inside vault <span class="muted">(optional)</span></label>
+          <input id="dm-subfolder" type="text" autocomplete="off" placeholder="Leave blank for vault root (e.g. inbox or phone)" />
+        </div>
+
+        <label class="dm-check">
+          <input id="dm-bgtag" type="checkbox" checked />
+          <span>Queue for background AI pre-tagging while locked</span>
+        </label>
+      </div>
+
+      <div id="dm-progress" class="dm-progress" hidden>
+        <div class="dm-row-between">
+          <strong id="dm-prog-title">Encrypting into vault…</strong>
+          <span id="dm-prog-pct" class="dm-mono">0%</span>
+        </div>
+        <div class="dm-bar"><div id="dm-bar-fill" class="dm-bar-fill"></div></div>
+        <div id="dm-prog-meta" class="dm-sub"></div>
+      </div>
+
+      <div id="dm-result" class="dm-result" hidden></div>
+
+      <div class="dm-foot">
+        <button type="button" id="dm-cancel" class="ghost">Cancel</button>
+        <button type="button" id="dm-confirm" class="primary">Encrypt &amp; Add</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="unlock.js"></script>
+</body>
+</html>

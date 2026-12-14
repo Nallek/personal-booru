@@ -1,0 +1,29 @@
+[package]
+name = "vault-mount"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+hex = "0.4"
+parking_lot = "0.12"
+rand_core = { version = "0.6", features = ["getrandom"] }
+thiserror = "2"
+vault = { path = "../vault" }
+widestring = "1"
+zeroize = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Memory",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+] }
+winfsp_wrs = "0.4.1"
+
+[dev-dependencies]
+rusqlite = { version = "0.32", features = ["bundled"] }
+tempfile = "3"

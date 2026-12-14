@@ -1,0 +1,19 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/vault",
+    "crates/vault-mount",
+    "crates/store",
+    "crates/feeds",
+    "app/mount-host",
+    "app/src-tauri",
+    "app/add",
+]
+
+[workspace.package]
+edition = "2021"
+license = "MIT"
+version = "0.7.0"
+repository = "https://github.com/Nallek/personal-booru"
+homepage = "https://github.com/Nallek/personal-booru"
+description = "Private, encrypted, offline-first media library and booru browser for Windows"

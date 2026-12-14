@@ -1,0 +1,25 @@
+[package]
+name = "lb-mount-host"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "lb-mount-host"
+path = "src/main.rs"
+
+[dependencies]
+hex = "0.4"
+rand_core = { version = "0.6", features = ["getrandom"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+vault = { path = "../../crates/vault" }
+vault-mount = { path = "../../crates/vault-mount" }
+zeroize = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Threading",
+] }

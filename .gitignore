@@ -1,0 +1,44 @@
+# Containers and key material
+*.lfb
+*.lfc
+*.lbt
+*.key
+*.pin
+
+# Build artifacts
+/target/
+**/target/
+/dist/
+/app/src-tauri/gen/
+
+# Python environment and caches
+/.venv/
+__pycache__/
+*.py[cod]
+*.npz
+.pytest_cache/
+
+# Test/check scratch outputs
+/tmp/
+/check-results/
+*.log
+*.tmp
+*.bak
+
+# Built browser packages
+/browser/dist/
+*.xpi
+
+# OS / editor / local secrets noise
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.claude/
+.gemini/
+node_modules/
+*.pfx
+*.pem
+*.pdb
+.env
+.env.*

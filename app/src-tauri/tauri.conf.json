@@ -1,0 +1,45 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Personal Booru",
+  "identifier": "io.github.nallek.personal-booru",
+  "build": {
+    "frontendDist": "../ui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [],
+    "security": {
+      "csp": "default-src 'self' http://media.localhost; base-uri 'self'; form-action 'self'; img-src 'self' http://media.localhost data: blob:; media-src 'self' http://media.localhost blob:; frame-src 'self' http://media.localhost blob:; connect-src 'self' http://media.localhost blob: data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'wasm-unsafe-eval';"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "publisher": "Nallek",
+    "copyright": "Copyright (c) 2026 Nallek",
+    "licenseFile": "../../LICENSE",
+    "shortDescription": "Private, encrypted, offline-first media library and booru browser",
+    "icon": [
+      "icons/icon.ico",
+      "icons/icon.png"
+    ],
+    "fileAssociations": [
+      {
+        "ext": ["lfb"],
+        "name": "PersonalBooruVault",
+        "description": "Personal Booru Encrypted Vault",
+        "role": "Editor"
+      }
+    ],
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper",
+        "silent": true
+      },
+      "nsis": {
+        "installMode": "currentUser",
+        "displayLanguageSelector": false
+      }
+    }
+  }
+}

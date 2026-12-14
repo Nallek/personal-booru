@@ -1,0 +1,11 @@
+# Core Python AI Tagger dependencies (PyTorch is installed separately for CUDA or CPU)
+# Example CUDA install: pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
+# Example CPU install:  pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+transformers>=4.46,<6
+timm>=1.0.9
+safetensors>=0.4.5
+tokenizers>=0.20
+sentencepiece>=0.2.0
+numpy>=1.26
+pillow>=10.4
+opencv-python-headless>=4.10

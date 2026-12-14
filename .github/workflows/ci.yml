@@ -1,0 +1,74 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup MSVC developer environment
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Install WinFsp SDK (required for vault-mount build)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/winfsp/winfsp/releases/latest" -Headers @{ "User-Agent" = "PersonalBooru-CI" }
+          $msi = $rel.assets | Where-Object { $_.name -match '^winfsp-.*\.msi$' } | Select-Object -First 1
+          if (-not $msi) { throw "Could not find WinFsp MSI asset" }
+          $out = Join-Path $env:RUNNER_TEMP "winfsp.msi"
+          Invoke-WebRequest -Uri $msi.browser_download_url -OutFile $out
+          $p = Start-Process msiexec.exe -ArgumentList "/i `"$out`" /qn INSTALLLEVEL=1000 ADDLOCAL=ALL" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "WinFsp MSI install failed with code $($p.ExitCode)" }
+          if (-not (Test-Path "C:\Program Files (x86)\WinFsp\lib\winfsp-x64.lib")) {
+            throw "WinFsp SDK lib not found after install"
+          }
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check UI JavaScript syntax
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          node --check app/ui/app.js
+          node --check app/ui/pages.js
+          node --check app/ui/hotkeys.js
+          node --check app/ui/player.js
+          node --check app/ui/manga.js
+          node --check app/ui/unlock/unlock.js
+
+      - name: Run Rust workspace unit tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo test --locked --workspace --lib
+
+      - name: Build single-file release executable
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo build --locked --release -p lb-mount-host -p lb-add
+          cargo build --locked --release -p locked-booru
+          $mb = [math]::Round((Get-Item "target/release/locked-booru.exe").Length / 1MB, 2)
+          Write-Host "Built locked-booru.exe ($mb MB)"
+          if ($mb -lt 15) { throw "Unexpectedly small portable exe ($mb MB) — embedded assets may be missing" }

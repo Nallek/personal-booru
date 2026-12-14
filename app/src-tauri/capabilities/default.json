@@ -1,0 +1,10 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Default capability for unlock, quick-unlock, library, and decoy windows",
+  "windows": ["unlock", "quick-unlock", "library", "decoy-standby", "decoy-live"],
+  "permissions": [
+    "core:default",
+    "dialog:default"
+  ]
+}
