@@ -51,6 +51,8 @@ pub struct PendingPreTagManifest {
     pub v: u32,
     pub pre_tags: Vec<(String, String)>,
     pub sha256s: Vec<String>,
+    #[serde(default)]
+    pub rel_paths: Vec<String>,
 }
 
 fn collect_dir_recursive(
@@ -252,6 +254,7 @@ where
     let mut failed = 0usize;
     let mut cancelled = false;
     let mut added_shas: Vec<String> = Vec::new();
+    let mut added_rels: Vec<String> = Vec::new();
     let mut last_emit = Instant::now() - Duration::from_secs(1);
 
     on_progress(LockedDropProgress {
@@ -298,6 +301,7 @@ where
         match outcome {
             Ok(SealStoreOutcome::Added { sha256, .. }) => {
                 added_shas.push(sha256);
+                added_rels.push(sanitize_rel_path(&rel_name));
                 if move_files {
                     if plain_delete_file(&abs_path).is_ok() {
                         moved += 1;
@@ -310,7 +314,10 @@ where
                 }
             }
             Ok(SealStoreOutcome::Duplicate) => {
-                // Never delete duplicates on Move
+                // Never delete duplicates on Move, but still apply requested pre-tags on unlock
+                if !parsed_pre_tags.is_empty() {
+                    added_shas.push(sha256_hex(bytes.as_slice()));
+                }
                 duplicates += 1;
             }
             Err(e) => {
@@ -353,12 +360,12 @@ where
 
     // Seal pre-tags manifest inside the encrypted vault dropbox (zero plaintext on disk!)
     let mut pre_tag_count = 0usize;
-    if !parsed_pre_tags.is_empty() && !added_shas.is_empty() {
-        pre_tag_count = parsed_pre_tags.len();
+    if !parsed_pre_tags.is_empty() && (!added_shas.is_empty() || !added_rels.is_empty()) {
         let manifest = PendingPreTagManifest {
             v: 1,
             pre_tags: parsed_pre_tags,
             sha256s: added_shas,
+            rel_paths: added_rels,
         };
         if let Ok(json_bytes) = serde_json::to_vec(&manifest) {
             let now_ms = SystemTime::now()
@@ -372,7 +379,14 @@ where
                 now_ms,
                 hex::encode(rnd)
             );
-            let _ = locked.add_drop(&rel_manifest, &json_bytes);
+            let mut sealed_ok = locked.add_drop(&rel_manifest, &json_bytes).is_ok();
+            if !sealed_ok {
+                std::thread::sleep(Duration::from_millis(80));
+                sealed_ok = locked.add_drop(&rel_manifest, &json_bytes).is_ok();
+            }
+            if sealed_ok {
+                pre_tag_count = manifest.pre_tags.len();
+            }
         }
     }
 
@@ -430,12 +444,15 @@ pub fn drain_pending_pretags(mount: &Path, store: &Store) -> usize {
             let _ = std::fs::remove_file(&p);
             continue;
         };
-        if manifest.pre_tags.is_empty() || manifest.sha256s.is_empty() {
+        if manifest.pre_tags.is_empty()
+            || (manifest.sha256s.is_empty() && manifest.rel_paths.is_empty())
+        {
             let _ = std::fs::remove_file(&p);
             continue;
         }
 
         let mut matched_ids: Vec<i64> = Vec::new();
+        let mut matched_set: std::collections::HashSet<i64> = std::collections::HashSet::new();
         let mut remaining_shas: Vec<String> = Vec::new();
         for sha in &manifest.sha256s {
             let found: Option<i64> = store
@@ -443,9 +460,29 @@ pub fn drain_pending_pretags(mount: &Path, store: &Store) -> usize {
                 .query_row("SELECT id FROM items WHERE sha256 = ?1", [sha], |r| r.get(0))
                 .ok();
             if let Some(id) = found {
-                matched_ids.push(id);
+                if matched_set.insert(id) {
+                    matched_ids.push(id);
+                }
             } else {
                 remaining_shas.push(sha.clone());
+            }
+        }
+        let mut remaining_rels: Vec<String> = Vec::new();
+        for rel in &manifest.rel_paths {
+            let found: Option<i64> = store
+                .conn()
+                .query_row(
+                    "SELECT id FROM items WHERE lower(path) = lower(?1)",
+                    [rel],
+                    |r| r.get(0),
+                )
+                .ok();
+            if let Some(id) = found {
+                if matched_set.insert(id) {
+                    matched_ids.push(id);
+                }
+            } else {
+                remaining_rels.push(rel.clone());
             }
         }
 
@@ -465,14 +502,17 @@ pub fn drain_pending_pretags(mount: &Path, store: &Store) -> usize {
         if !batch_ok {
             continue;
         }
-        if remaining_shas.is_empty() {
+        if remaining_shas.is_empty() && remaining_rels.is_empty() {
             let _ = std::fs::remove_file(&p);
-        } else if remaining_shas.len() < manifest.sha256s.len() {
-            // Keep only unmatched hashes so a later sync pass can finish them cleanly
+        } else if remaining_shas.len() < manifest.sha256s.len()
+            || remaining_rels.len() < manifest.rel_paths.len()
+        {
+            // Keep only unmatched entries so a later sync pass can finish them cleanly
             let updated = PendingPreTagManifest {
                 v: manifest.v,
                 pre_tags: manifest.pre_tags,
                 sha256s: remaining_shas,
+                rel_paths: remaining_rels,
             };
             if let Ok(bytes) = serde_json::to_vec(&updated) {
                 let _ = std::fs::write(&p, bytes);

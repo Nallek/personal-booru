@@ -40,6 +40,7 @@ pub struct Prefs {
     pub auto_check_updates: bool,
     pub nsfw_blur: bool,
     pub nsfw_blur_px: u32,
+    pub nsfw_blur_scope: String,
     pub nsfw_blur_sensitive: bool,
     pub nsfw_blur_hover_reveal: bool,
     pub nsfw_reblur_idle_sec: u32,
@@ -79,10 +80,11 @@ impl Default for Prefs {
             auto_check_updates: false,
             nsfw_blur: true,
             nsfw_blur_px: 28,
+            nsfw_blur_scope: "all".into(),
             nsfw_blur_sensitive: false,
             nsfw_blur_hover_reveal: false,
             nsfw_reblur_idle_sec: 0,
-            nsfw_blur_ver: 1,
+            nsfw_blur_ver: 2,
         }
     }
 }
@@ -147,6 +149,9 @@ impl Prefs {
         if !matches!(self.update_channel.as_str(), "stable" | "beta") {
             self.update_channel = "stable".into();
         }
+        if !matches!(self.nsfw_blur_scope.as_str(), "all" | "nsfw") {
+            self.nsfw_blur_scope = "all".into();
+        }
         self.nsfw_blur_px = self.nsfw_blur_px.clamp(2, 48);
         self.nsfw_reblur_idle_sec = self.nsfw_reblur_idle_sec.min(3600);
     }
@@ -160,7 +165,12 @@ impl Prefs {
         let migrated = if prefs.nsfw_blur_ver < 1 {
             prefs.nsfw_blur = true;
             prefs.nsfw_blur_px = 28;
-            prefs.nsfw_blur_ver = 1;
+            prefs.nsfw_blur_scope = "all".into();
+            prefs.nsfw_blur_ver = 2;
+            true
+        } else if prefs.nsfw_blur_ver < 2 {
+            prefs.nsfw_blur_scope = "all".into();
+            prefs.nsfw_blur_ver = 2;
             true
         } else {
             false
@@ -173,8 +183,8 @@ impl Prefs {
     }
 
     pub fn save_to_mount(&mut self, mount_path: &Path) -> std::io::Result<()> {
-        if self.nsfw_blur_ver < 1 {
-            self.nsfw_blur_ver = 1;
+        if self.nsfw_blur_ver < 2 {
+            self.nsfw_blur_ver = 2;
         }
         self.validate();
         let dir = mount_path.join(".lockedbooru");
@@ -200,7 +210,8 @@ mod tests {
         let def = Prefs::default();
         assert!(def.nsfw_blur);
         assert_eq!(def.nsfw_blur_px, 28);
-        assert_eq!(def.nsfw_blur_ver, 1);
+        assert_eq!(def.nsfw_blur_scope, "all");
+        assert_eq!(def.nsfw_blur_ver, 2);
 
         let dir = std::env::temp_dir().join(format!(
             "lb_prefs_blur_test_{}",
@@ -221,17 +232,20 @@ mod tests {
         assert_eq!(loaded.size, "L");
         assert!(loaded.nsfw_blur);
         assert_eq!(loaded.nsfw_blur_px, 28);
-        assert_eq!(loaded.nsfw_blur_ver, 1);
+        assert_eq!(loaded.nsfw_blur_scope, "all");
+        assert_eq!(loaded.nsfw_blur_ver, 2);
 
-        // User explicitly disables blur after migration — must stick on next load
+        // User explicitly disables blur or changes scope after migration — must stick on next load
         loaded.nsfw_blur = false;
         loaded.nsfw_blur_px = 10;
+        loaded.nsfw_blur_scope = "nsfw".into();
         loaded.save_to_mount(&dir).unwrap();
 
         let reloaded = Prefs::load_from_mount(&dir);
         assert!(!reloaded.nsfw_blur);
         assert_eq!(reloaded.nsfw_blur_px, 10);
-        assert_eq!(reloaded.nsfw_blur_ver, 1);
+        assert_eq!(reloaded.nsfw_blur_scope, "nsfw");
+        assert_eq!(reloaded.nsfw_blur_ver, 2);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

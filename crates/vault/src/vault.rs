@@ -2253,32 +2253,60 @@ impl Vault {
     /// Merges all pending sealed drops (`d/<hex>`) into the main index.
     /// Recomputes any sentinel tags first so deduplication is exact.
     pub fn merge_drops(&mut self) -> Result<MergeReport> {
+        self.merge_drops_with_progress(|_, _, _, _| {})
+    }
+
+    /// Merges all pending sealed drops (`d/<hex>`) in memory-bounded batches (committing every
+    /// 32 MiB of encrypted chunks so RAM stays flat even on multi-GB drops) and reports live
+    /// progress via `on_progress(done_count, total_count, done_bytes, total_bytes)`.
+    pub fn merge_drops_with_progress<F>(&mut self, mut on_progress: F) -> Result<MergeReport>
+    where
+        F: FnMut(usize, usize, u64, u64),
+    {
+        const MERGE_BATCH_BYTES: usize = 32 * 1024 * 1024;
+        const MERGE_BATCH_FILES: usize = 64;
+
         // Ensure all sentinel tags are recomputed before merge
         self.recompute_sentinel_tags(u64::MAX)?;
 
         self.with_tx_lock(|v| {
-            let drop_keys: Vec<String> = v
+            let mut drop_keys: Vec<(String, u64)> = v
                 .catalog
                 .entries
-                .keys()
-                .filter(|k| k.starts_with("d/"))
-                .cloned()
+                .iter()
+                .filter(|(k, _)| k.starts_with("d/"))
+                .map(|(k, loc)| (k.clone(), loc.length))
                 .collect();
             if drop_keys.is_empty() {
                 return Ok(MergeReport::default());
             }
+            drop_keys.sort_by(|a, b| a.0.cmp(&b.0));
+
+            let total_count = drop_keys.len();
+            let total_bytes: u64 = drop_keys.iter().map(|(_, len)| *len).sum();
+            let mut done_count = 0usize;
+            let mut done_bytes = 0u64;
+
+            on_progress(0, total_count, 0, total_bytes);
 
             let mut report = MergeReport::default();
             let mut known_tags: HashSet<[u8; 32]> = v.index.files.iter().map(|f| f.tag).collect();
-            let mut new_blobs = Vec::new();
-            let mut remove_blobs = Vec::new();
+            let mut new_blobs: Vec<(String, Vec<u8>)> = Vec::new();
+            let mut batch_bytes = 0usize;
+            let mut batch_files = 0usize;
+            let mut remove_blobs: Vec<String> = Vec::new();
             let mut index_changed = false;
 
-            for key in drop_keys {
+            for (key, blob_len) in drop_keys {
                 let hex_id = &key[2..];
                 let entry_id_vec = match hex::decode(hex_id) {
                     Ok(b) if b.len() == 16 => b,
-                    _ => continue,
+                    _ => {
+                        done_count += 1;
+                        done_bytes = done_bytes.saturating_add(blob_len);
+                        on_progress(done_count, total_count, done_bytes, total_bytes);
+                        continue;
+                    }
                 };
                 let mut entry_id = [0u8; 16];
                 entry_id.copy_from_slice(&entry_id_vec);
@@ -2287,6 +2315,9 @@ impl Vault {
                     Ok(b) => b,
                     Err(_) => {
                         report.rejected.push(entry_id);
+                        done_count += 1;
+                        done_bytes = done_bytes.saturating_add(blob_len);
+                        on_progress(done_count, total_count, done_bytes, total_bytes);
                         continue;
                     }
                 };
@@ -2297,12 +2328,19 @@ impl Vault {
                         Err(_) => {
                             // Leave rejected drop in place, never use as data
                             report.rejected.push(entry_id);
+                            done_count += 1;
+                            done_bytes = done_bytes.saturating_add(blob_len);
+                            on_progress(done_count, total_count, done_bytes, total_bytes);
                             continue;
                         }
                     };
+                drop(blob);
 
                 if validate_path(&raw_name).is_err() {
                     report.rejected.push(entry_id);
+                    done_count += 1;
+                    done_bytes = done_bytes.saturating_add(blob_len);
+                    on_progress(done_count, total_count, done_bytes, total_bytes);
                     continue;
                 }
 
@@ -2310,6 +2348,10 @@ impl Vault {
                 if known_tags.contains(&tag) {
                     remove_blobs.push(key);
                     report.duplicates += 1;
+                    batch_files += 1;
+                    done_count += 1;
+                    done_bytes = done_bytes.saturating_add(blob_len);
+                    on_progress(done_count, total_count, done_bytes, total_bytes);
                     continue;
                 }
 
@@ -2343,15 +2385,18 @@ impl Vault {
                     OsRng.fill_bytes(&mut cid);
                     let aad = chunk_aad(&file_id, &cid, idx as u32, total_chunks);
                     let enc = aead_encrypt(&file_key, chunk, &aad)?;
+                    batch_bytes = batch_bytes.saturating_add(enc.len());
                     new_blobs.push((chunk_blob_name(&cid), enc));
                     chunk_ids.push(cid);
                 }
+                let content_len = content.len() as u64;
+                drop(content);
 
                 v.ensure_ancestors_in_index(&candidate);
                 v.index.files.push(IndexFileEntry {
                     file_id,
                     name: candidate.clone(),
-                    size: content.len() as u64,
+                    size: content_len,
                     tag,
                     file_key,
                     chunks: chunk_ids,
@@ -2361,6 +2406,25 @@ impl Vault {
                 remove_blobs.push(key);
                 report.added.push(candidate);
                 index_changed = true;
+                batch_files += 1;
+                done_count += 1;
+                done_bytes = done_bytes.saturating_add(blob_len);
+
+                // Flush periodically so peak RAM stays flat (~32-64 MiB) even for multi-GB drop batches
+                if batch_bytes >= MERGE_BATCH_BYTES || batch_files >= MERGE_BATCH_FILES {
+                    v.commit_changes(
+                        std::mem::take(&mut new_blobs),
+                        &remove_blobs,
+                        index_changed,
+                        None,
+                    )?;
+                    remove_blobs.clear();
+                    index_changed = false;
+                    batch_bytes = 0;
+                    batch_files = 0;
+                }
+
+                on_progress(done_count, total_count, done_bytes, total_bytes);
             }
 
             if !remove_blobs.is_empty() || index_changed {

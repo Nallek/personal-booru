@@ -54,6 +54,8 @@ pub struct ItemSummary {
     pub series_id: Option<i64>,
     #[serde(default)]
     pub series_title: String,
+    #[serde(default)]
+    pub is_tagged: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -320,7 +322,9 @@ impl Store {
             "likes" => format!(
                 "SELECT i.id, i.sha256, i.path, i.kind, i.media, i.rating, i.width, i.height, i.duration, i.size, i.mtime, i.added_at,
                         COALESCE(v.likes, 0) AS likes,
-                        EXISTS(SELECT 1 FROM folder_items fi WHERE fi.item_id = i.id AND fi.folder_id = ?) AS is_fav
+                        EXISTS(SELECT 1 FROM folder_items fi WHERE fi.item_id = i.id AND fi.folder_id = ?) AS is_fav,
+                        (EXISTS(SELECT 1 FROM item_tags it WHERE it.item_id = i.id AND it.source != 'manual')
+                         OR EXISTS(SELECT 1 FROM emb e WHERE e.item_id = i.id)) AS is_tagged
                  FROM items i
                  LEFT JOIN (SELECT item_id, SUM(value) AS likes FROM votes GROUP BY item_id) v ON v.item_id = i.id
                  WHERE {where_sql}
@@ -330,7 +334,9 @@ impl Store {
             "score" => format!(
                 "SELECT i.id, i.sha256, i.path, i.kind, i.media, i.rating, i.width, i.height, i.duration, i.size, i.mtime, i.added_at,
                         (SELECT COALESCE(SUM(v.value),0) FROM votes v WHERE v.item_id = i.id) AS likes,
-                        EXISTS(SELECT 1 FROM folder_items fi WHERE fi.item_id = i.id AND fi.folder_id = ?) AS is_fav
+                        EXISTS(SELECT 1 FROM folder_items fi WHERE fi.item_id = i.id AND fi.folder_id = ?) AS is_fav,
+                        (EXISTS(SELECT 1 FROM item_tags it WHERE it.item_id = i.id AND it.source != 'manual')
+                         OR EXISTS(SELECT 1 FROM emb e WHERE e.item_id = i.id)) AS is_tagged
                  FROM items i
                  LEFT JOIN (SELECT item_id, MAX(score) AS max_sc FROM item_tags GROUP BY item_id) ms ON ms.item_id = i.id
                  WHERE {where_sql}
@@ -340,7 +346,9 @@ impl Store {
             _ => format!(
                 "SELECT i.id, i.sha256, i.path, i.kind, i.media, i.rating, i.width, i.height, i.duration, i.size, i.mtime, i.added_at,
                         (SELECT COALESCE(SUM(v.value),0) FROM votes v WHERE v.item_id = i.id) AS likes,
-                        EXISTS(SELECT 1 FROM folder_items fi WHERE fi.item_id = i.id AND fi.folder_id = ?) AS is_fav
+                        EXISTS(SELECT 1 FROM folder_items fi WHERE fi.item_id = i.id AND fi.folder_id = ?) AS is_fav,
+                        (EXISTS(SELECT 1 FROM item_tags it WHERE it.item_id = i.id AND it.source != 'manual')
+                         OR EXISTS(SELECT 1 FROM emb e WHERE e.item_id = i.id)) AS is_tagged
                  FROM items i
                  WHERE {where_sql}
                  ORDER BY i.added_at DESC, i.id DESC
@@ -380,6 +388,7 @@ impl Store {
                     cover_path: String::new(),
                     series_id: None,
                     series_title: String::new(),
+                    is_tagged: r.get::<_, i64>(14)? != 0,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -541,7 +550,9 @@ impl Store {
             .query_row(
                 "SELECT i.id, i.sha256, i.path, i.kind, i.media, i.rating, i.width, i.height, i.duration, i.size, i.mtime, i.added_at,
                         (SELECT COALESCE(SUM(v.value),0) FROM votes v WHERE v.item_id = i.id) AS likes,
-                        EXISTS(SELECT 1 FROM folder_items fi WHERE fi.item_id = i.id AND fi.folder_id = ?2) AS is_fav
+                        EXISTS(SELECT 1 FROM folder_items fi WHERE fi.item_id = i.id AND fi.folder_id = ?2) AS is_fav,
+                        (EXISTS(SELECT 1 FROM item_tags it WHERE it.item_id = i.id AND it.source != 'manual')
+                         OR EXISTS(SELECT 1 FROM emb e WHERE e.item_id = i.id)) AS is_tagged
                  FROM items i WHERE i.id = ?1",
                 params![item_id, fav_id],
                 |r| {
@@ -565,6 +576,7 @@ impl Store {
                         cover_path: String::new(),
                         series_id: None,
                         series_title: String::new(),
+                        is_tagged: r.get::<_, i64>(14)? != 0,
                     })
                 },
             )
@@ -1074,7 +1086,9 @@ impl Store {
         let sql = format!(
             "SELECT i.id, i.sha256, i.path, i.kind, i.media, i.rating, i.width, i.height, i.duration, i.size, i.mtime, i.added_at,
                     (SELECT COALESCE(SUM(v.value),0) FROM votes v WHERE v.item_id = i.id) AS likes,
-                    EXISTS(SELECT 1 FROM folder_items fi WHERE fi.item_id = i.id AND fi.folder_id = ?) AS is_fav
+                    EXISTS(SELECT 1 FROM folder_items fi WHERE fi.item_id = i.id AND fi.folder_id = ?) AS is_fav,
+                    (EXISTS(SELECT 1 FROM item_tags it WHERE it.item_id = i.id AND it.source != 'manual')
+                     OR EXISTS(SELECT 1 FROM emb e WHERE e.item_id = i.id)) AS is_tagged
              FROM items i WHERE i.id IN ({placeholders})"
         );
         let mut binds: Vec<Box<dyn ToSql>> = Vec::with_capacity(ids.len() + 1);
@@ -1106,6 +1120,7 @@ impl Store {
                 cover_path: String::new(),
                 series_id: None,
                 series_title: String::new(),
+                is_tagged: r.get::<_, i64>(14)? != 0,
             })
         })? {
             let item = row?;

@@ -268,7 +268,7 @@
       ctx.state.nsfwBlurActive = next;
       ctx.applyPrefs();
       if (!silent) {
-        ctx.toast(next ? "NSFW thumbnails blurred" : "NSFW blur off — click Reblur to hide again");
+        ctx.toast(next ? "Thumbnails blurred" : "Blur off — click Reblur to hide again");
       }
     },
     applyPrefs() {
@@ -277,9 +277,11 @@
       navBar.classList.toggle("collapsed", !!ctx.prefs.navCollapsed);
       const blurEnabled = ctx.prefs.nsfw_blur !== false;
       const blurPx = Math.max(2, Math.min(48, Number(ctx.prefs.nsfw_blur_px || 28)));
+      const blurAll = ctx.prefs.nsfw_blur_scope !== "nsfw";
       const blurOn = blurEnabled && !!ctx.state.nsfwBlurActive;
       document.documentElement.style.setProperty("--nsfw-blur-px", blurPx + "px");
       document.body.classList.toggle("nsfw-blur-on", blurOn);
+      document.body.classList.toggle("nsfw-blur-all", blurAll);
       document.body.classList.toggle("nsfw-blur-s", !!ctx.prefs.nsfw_blur_sensitive);
       document.body.classList.toggle("nsfw-hover-reveal", !!ctx.prefs.nsfw_blur_hover_reveal);
       syncReblurBtn(blurEnabled, blurOn);
@@ -759,9 +761,12 @@
     if (ctx.prefs.nsfw_blur_hover_reveal) return;
     const tile = e.target && e.target.closest ? e.target.closest(".tile, .sim-img-box, .folder-mosaic, .sa-thumb-img") : null;
     if (!tile) return;
+    const blurAll = ctx.prefs.nsfw_blur_scope !== "nsfw";
     const isBlurredTile =
       !tile.classList.contains("tile") ||
+      blurAll ||
       tile.classList.contains("is-nsfw") ||
+      tile.classList.contains("is-untagged") ||
       (!!ctx.prefs.nsfw_blur_sensitive && tile.classList.contains("is-sensitive"));
     if (!isBlurredTile) return;
     e.preventDefault();

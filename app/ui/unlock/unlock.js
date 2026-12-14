@@ -435,6 +435,37 @@
     });
   })();
 
+  const unlockProgWrap = document.getElementById("unlock-prog");
+  const unlockProgFill = document.getElementById("unlock-prog-fill");
+  function setUnlockProgress(active, pct) {
+    if (!unlockProgWrap || !unlockProgFill) return;
+    unlockProgWrap.hidden = !active;
+    if (active) {
+      unlockProgFill.style.width = Math.max(0, Math.min(100, Math.round(pct || 0))) + "%";
+    } else {
+      unlockProgFill.style.width = "0%";
+    }
+  }
+  function bindUnlockProgressListener(statusTarget) {
+    if (!listen || !statusTarget) return;
+    listen("unlock-progress", (ev) => {
+      const d = ev && ev.payload;
+      if (!d || d.stage !== "merging_drops") return;
+      const done = Number(d.done || 0);
+      const total = Number(d.total || 0);
+      const doneB = Number(d.done_bytes || 0);
+      const totalB = Number(d.total_bytes || 0);
+      const pct = totalB > 0
+        ? (doneB / totalB) * 100
+        : (total > 0 ? (done / total) * 100 : 0);
+      statusTarget.classList.remove("is-error");
+      statusTarget.textContent =
+        "Merging queued drops: " + done + " / " + total +
+        (totalB > 0 ? (" (" + fmtBytes(doneB) + " / " + fmtBytes(totalB) + ")") : "") + "…";
+      setUnlockProgress(true, pct);
+    });
+  }
+
   const isQuick = document.body.classList.contains("quick");
 
   if (isQuick) {
@@ -447,6 +478,7 @@
     const form = document.getElementById("quick-form");
     const statusEl = document.getElementById("quick-status");
     let targetPath = "";
+    bindUnlockProgressListener(statusEl);
 
     const dropCtrl = setupLockedDropController({
       getTargetPath: () => targetPath,
@@ -492,11 +524,14 @@
       if (submitBtn) submitBtn.disabled = true;
       statusEl.classList.remove("is-error");
       statusEl.textContent = "Unlocking…";
+      setUnlockProgress(false, 0);
       try {
         await invoke("unlock_container", { path: targetPath, password: pw });
+        setUnlockProgress(false, 0);
         statusEl.textContent = "";
         if (submitBtn) submitBtn.disabled = false;
       } catch (err) {
+        setUnlockProgress(false, 0);
         statusEl.classList.add("is-error");
         statusEl.textContent = String(err);
         if (submitBtn) submitBtn.disabled = false;
@@ -531,6 +566,7 @@
   let mode = "unlock";
   let selectedPath = "";
   let unlockBusy = false;
+  bindUnlockProgressListener(statusEl);
 
   const dropCtrl = setupLockedDropController({
     getTargetPath: () => selectedPath,
@@ -710,6 +746,7 @@
     submitBtn.disabled = true;
     statusEl.classList.remove("is-error");
     statusEl.textContent = mode === "create" ? "Creating encrypted vault…" : "Unlocking vault…";
+    setUnlockProgress(false, 0);
     try {
       if (mode === "create") {
         await invoke("create_container", {
@@ -722,11 +759,13 @@
         await invoke("unlock_container", { path: selectedPath, password: pw });
       }
       unlockBusy = false;
+      setUnlockProgress(false, 0);
       submitBtn.disabled = false;
       statusEl.classList.remove("is-error");
       statusEl.textContent = "";
     } catch (err) {
       unlockBusy = false;
+      setUnlockProgress(false, 0);
       statusEl.classList.add("is-error");
       statusEl.textContent = String(err);
       submitBtn.disabled = false;

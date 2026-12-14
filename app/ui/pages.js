@@ -879,8 +879,9 @@
     const rLow = String(it.rating || "").toLowerCase();
     const isNsfw = rLow === "questionable" || rLow === "explicit" || rLow === "q" || rLow === "e";
     const isSens = rLow === "sensitive" || rLow === "s";
+    const isUntagged = it.is_tagged === false && !isNsfw && !isSens;
     tile.dataset.itemId = String(it.id);
-    tile.className = "tile" + (isAnim ? " is-animated" : "") + (isBundle ? " is-bundle" : "") + (isManga ? " is-manga" : "") + (isMangaPage ? " is-manga-page" : "") + (isNsfw ? " is-nsfw" : "") + (isSens ? " is-sensitive" : "") + (!inTrayView && ctx.inTray && ctx.inTray(it.id) ? " in-tray" : "");
+    tile.className = "tile" + (isAnim ? " is-animated" : "") + (isBundle ? " is-bundle" : "") + (isManga ? " is-manga" : "") + (isMangaPage ? " is-manga-page" : "") + (isNsfw ? " is-nsfw" : "") + (isSens ? " is-sensitive" : "") + (isUntagged ? " is-untagged" : "") + (!inTrayView && ctx.inTray && ctx.inTray(it.id) ? " in-tray" : "");
     if (isBundle) tile.title = baseName(it.path);
     else if (isManga) tile.title = (it.series_title || baseName(it.path)) + (it.page_count ? (" (" + it.page_count + "p)") : "");
     else if (isMangaPage && it.series_title) tile.title = it.series_title;
@@ -5015,13 +5016,14 @@
             '</div>' +
             '<div style="border-top:1px solid var(--border);padding-top:10px;margin-top:4px" class="col">' +
               '<div class="row-between">' +
-                '<label class="row" style="cursor:pointer;font-weight:500"><input id="s-nsfw-blur" type="checkbox" ' + (p.nsfw_blur !== false ? "checked" : "") + '/> Blur NSFW thumbnails</label>' +
+                '<label class="row" style="cursor:pointer;font-weight:500"><input id="s-nsfw-blur" type="checkbox" ' + (p.nsfw_blur !== false ? "checked" : "") + '/> Blur thumbnails on unlock</label>' +
                 '<div style="width:42px;height:24px;border-radius:4px;overflow:hidden;border:1px solid var(--border);flex-shrink:0" title="Live blur preview">' +
                   '<div id="s-nsfw-preview" style="width:100%;height:100%;background:linear-gradient(135deg,#f43f5e 0%,#fb923c 35%,#38bdf8 70%,#a855f7 100%);filter:' + (p.nsfw_blur !== false ? ('blur(' + (p.nsfw_blur_px || 28) + 'px)') : 'none') + ';transform:' + (p.nsfw_blur !== false ? 'scale(1.25)' : 'scale(1)') + '"></div>' +
                 '</div>' +
               '</div>' +
               '<div class="muted" style="font-size:11.5px;margin-top:2px">Vaults always open blurred. Click any blurred thumbnail to unblur, and use <strong>Reblur</strong> in the sidebar or <kbd>Ctrl+B</kbd> to blur again.</div>' +
               '<div id="s-nsfw-opts" class="col" style="gap:8px;margin-top:6px;' + (p.nsfw_blur !== false ? '' : 'opacity:0.45') + '">' +
+                '<label class="row-between" style="gap:10px"><span class="muted" style="font-size:12px;white-space:nowrap">Blur scope</span><select id="s-nsfw-scope" ' + (p.nsfw_blur !== false ? '' : 'disabled') + ' style="flex:1"><option value="all"' + (p.nsfw_blur_scope !== "nsfw" ? ' selected' : '') + '>All thumbnails (safest — includes untagged)</option><option value="nsfw"' + (p.nsfw_blur_scope === "nsfw" ? ' selected' : '') + '>NSFW &amp; untagged only</option></select></label>' +
                 '<label class="row-between" style="gap:10px"><span class="muted" style="font-size:12px;white-space:nowrap">Blur strength</span><input id="s-nsfw-px" type="range" min="2" max="48" step="1" value="' + (p.nsfw_blur_px || 28) + '" ' + (p.nsfw_blur !== false ? '' : 'disabled') + ' style="flex:1" /><span id="s-nsfw-px-val" class="muted" style="font-size:12px;font-family:var(--mono);width:36px;text-align:right">' + (p.nsfw_blur_px || 28) + 'px</span></label>' +
                 '<div class="row-between" style="gap:8px;flex-wrap:wrap">' +
                   '<label class="row" style="gap:8px"><span class="muted" style="font-size:12px;white-space:nowrap">Auto-reblur after inactivity (sec)</span><input id="s-nsfw-idle" type="number" min="0" max="3600" step="5" value="' + (p.nsfw_reblur_idle_sec || 0) + '" placeholder="0 (off)" ' + (p.nsfw_blur !== false ? '' : 'disabled') + ' style="width:82px" /></label>' +
@@ -5164,6 +5166,7 @@
       root.querySelector("#s-size").addEventListener("change", (e) => ctx.savePrefsPatch({ size: e.target.value }));
       const nsfwBlurCb = root.querySelector("#s-nsfw-blur");
       const nsfwOpts = root.querySelector("#s-nsfw-opts");
+      const nsfwScopeSel = root.querySelector("#s-nsfw-scope");
       const nsfwPxIn = root.querySelector("#s-nsfw-px");
       const nsfwPxVal = root.querySelector("#s-nsfw-px-val");
       const nsfwIdleIn = root.querySelector("#s-nsfw-idle");
@@ -5184,6 +5187,7 @@
           const on = !!nsfwBlurCb.checked;
           const px = Math.max(2, Math.min(48, parseInt(nsfwPxIn.value, 10) || 28));
           if (nsfwOpts) nsfwOpts.style.opacity = on ? "1" : "0.45";
+          if (nsfwScopeSel) nsfwScopeSel.disabled = !on;
           nsfwPxIn.disabled = !on;
           nsfwIdleIn.disabled = !on;
           for (const b of nsfwIdleBtns) b.disabled = !on;
@@ -5203,6 +5207,11 @@
           syncNsfwPreview();
           ctx.savePrefsPatch({ nsfw_blur: !!nsfwBlurCb.checked });
         });
+        if (nsfwScopeSel) {
+          nsfwScopeSel.addEventListener("change", () => {
+            ctx.savePrefsPatch({ nsfw_blur_scope: nsfwScopeSel.value === "nsfw" ? "nsfw" : "all" });
+          });
+        }
         nsfwPxIn.addEventListener("input", syncNsfwPreview);
         nsfwPxIn.addEventListener("change", () => {
           syncNsfwPreview();

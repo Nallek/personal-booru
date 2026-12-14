@@ -663,10 +663,16 @@ input[type="range"]::-webkit-slider-thumb {
   border-color: #7dd3fc;
   box-shadow: 0 0 0 1px rgba(125, 211, 252, 0.78), 0 4px 22px rgba(56, 189, 248, 0.65), inset 0 0 0 1px rgba(224, 242, 254, 0.6);
 }
-/* Configurable NSFW thumbnail blur (Library, Tray, Browse, Tagger, Similar, Folders, Set-Aside) */
+/* Configurable thumbnail blur (Library, Tray, Browse, Tagger, Similar, Folders, Set-Aside) */
+body.nsfw-blur-on.nsfw-blur-all .tile > img,
+body.nsfw-blur-on.nsfw-blur-all .tile > video,
+body.nsfw-blur-on.nsfw-blur-all .tile .tile-hover-vid,
 body.nsfw-blur-on .tile.is-nsfw > img,
 body.nsfw-blur-on .tile.is-nsfw > video,
 body.nsfw-blur-on .tile.is-nsfw .tile-hover-vid,
+body.nsfw-blur-on .tile.is-untagged > img,
+body.nsfw-blur-on .tile.is-untagged > video,
+body.nsfw-blur-on .tile.is-untagged .tile-hover-vid,
 body.nsfw-blur-on.nsfw-blur-s .tile.is-sensitive > img,
 body.nsfw-blur-on.nsfw-blur-s .tile.is-sensitive > video,
 body.nsfw-blur-on.nsfw-blur-s .tile.is-sensitive .tile-hover-vid,
@@ -681,9 +687,15 @@ body.nsfw-blur-on .sim-img-box,
 body.nsfw-blur-on .folder-mosaic {
   overflow: hidden;
 }
+body.nsfw-blur-on.nsfw-hover-reveal.nsfw-blur-all .tile:hover > img,
+body.nsfw-blur-on.nsfw-hover-reveal.nsfw-blur-all .tile:hover > video,
+body.nsfw-blur-on.nsfw-hover-reveal.nsfw-blur-all .tile:hover .tile-hover-vid,
 body.nsfw-blur-on.nsfw-hover-reveal .tile.is-nsfw:hover > img,
 body.nsfw-blur-on.nsfw-hover-reveal .tile.is-nsfw:hover > video,
 body.nsfw-blur-on.nsfw-hover-reveal .tile.is-nsfw:hover .tile-hover-vid,
+body.nsfw-blur-on.nsfw-hover-reveal .tile.is-untagged:hover > img,
+body.nsfw-blur-on.nsfw-hover-reveal .tile.is-untagged:hover > video,
+body.nsfw-blur-on.nsfw-hover-reveal .tile.is-untagged:hover .tile-hover-vid,
 body.nsfw-blur-on.nsfw-blur-s.nsfw-hover-reveal .tile.is-sensitive:hover > img,
 body.nsfw-blur-on.nsfw-blur-s.nsfw-hover-reveal .tile.is-sensitive:hover > video,
 body.nsfw-blur-on.nsfw-blur-s.nsfw-hover-reveal .tile.is-sensitive:hover .tile-hover-vid,

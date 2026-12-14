@@ -300,10 +300,12 @@ impl AppState {
             test_kdf,
             None,
             None,
+            None,
         )?;
         Ok((mnt, cid))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn unlock_via_host_with_decoy(
         &self,
         container_path: &Path,
@@ -312,6 +314,7 @@ impl AppState {
         test_kdf: bool,
         decoy_password: Option<&str>,
         decoy_theme: Option<&str>,
+        progress_app: Option<AppHandle>,
     ) -> Result<(PathBuf, String, bool), String> {
         // Stop tag-on-add daemon before unlock so it never competes with mount
         let _ = lb_add_lib::stop_tagd(&dpapi::default_data_dir());
@@ -365,12 +368,24 @@ impl AppState {
         stdin.flush().map_err(|e| e.to_string())?;
         line_out.clear();
 
-        let mut resp_line = String::new();
-        reader
-            .read_line(&mut resp_line)
-            .map_err(|e| format!("host read failed: {e}"))?;
-        let resp: serde_json::Value =
-            serde_json::from_str(&resp_line).map_err(|e| format!("invalid host reply: {e}"))?;
+        let resp: serde_json::Value = loop {
+            let mut resp_line = String::new();
+            let n = reader
+                .read_line(&mut resp_line)
+                .map_err(|e| format!("host read failed: {e}"))?;
+            if n == 0 {
+                return Err("mount host closed unexpectedly while unlocking".into());
+            }
+            let val: serde_json::Value =
+                serde_json::from_str(&resp_line).map_err(|e| format!("invalid host reply: {e}"))?;
+            if val.get("progress").and_then(|v| v.as_bool()) == Some(true) {
+                if let Some(ref app_h) = progress_app {
+                    let _ = app_h.emit("unlock-progress", &val);
+                }
+                continue;
+            }
+            break val;
+        };
 
         if resp.get("ok").and_then(|v| v.as_bool()) != Some(true) {
             let _ = child.kill();
@@ -427,6 +442,8 @@ impl AppState {
         let opened_store = if live_winfsp {
             match Store::open(index_db_path(&mount_path)) {
                 Ok(st) => {
+                    // Immediately apply any pending locked-drop pre-tags to already-indexed items
+                    let _ = locked_drop::drain_pending_pretags(&mount_path, &st);
                     if let Ok(acs) = st.list_site_accounts() {
                         self.feed_mgr.sync_accounts(&acs);
                     }
@@ -490,12 +507,21 @@ impl AppState {
         writeln!(stdin, "{}", payload).map_err(|e| e.to_string())?;
         stdin.flush().map_err(|e| e.to_string())?;
 
-        let mut resp_line = String::new();
-        reader
-            .read_line(&mut resp_line)
-            .map_err(|e| format!("host read failed: {e}"))?;
-        let resp: serde_json::Value =
-            serde_json::from_str(&resp_line).map_err(|e| format!("invalid host reply: {e}"))?;
+        let resp: serde_json::Value = loop {
+            let mut resp_line = String::new();
+            let n = reader
+                .read_line(&mut resp_line)
+                .map_err(|e| format!("host read failed: {e}"))?;
+            if n == 0 {
+                return Err("mount host closed unexpectedly while opening decoy".into());
+            }
+            let val: serde_json::Value =
+                serde_json::from_str(&resp_line).map_err(|e| format!("invalid host reply: {e}"))?;
+            if val.get("progress").and_then(|v| v.as_bool()) == Some(true) {
+                continue;
+            }
+            break val;
+        };
         if resp.get("ok").and_then(|v| v.as_bool()) != Some(true) {
             let _ = child.kill();
             let _ = child.wait();
@@ -1718,6 +1744,7 @@ async fn create_container(
             false,
             decoy_password.as_deref(),
             decoy_theme.as_deref(),
+            None,
         )
     })
     .await
@@ -1808,8 +1835,17 @@ async fn unlock_container(
     password: String,
 ) -> Result<(), String> {
     let st = state.inner().clone();
-    let (mount_path, _) = tauri::async_runtime::spawn_blocking(move || {
-        st.unlock_via_host(Path::new(&path), &password, false, false)
+    let app_prog = app.clone();
+    let (mount_path, _, _) = tauri::async_runtime::spawn_blocking(move || {
+        st.unlock_via_host_with_decoy(
+            Path::new(&path),
+            &password,
+            false,
+            false,
+            None,
+            None,
+            Some(app_prog),
+        )
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -5085,7 +5121,9 @@ fn import_paths_into_mount(
 async fn sync_unindexed_media(state: tauri::State<'_, AppState>) -> Result<usize, String> {
     let st = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || -> Result<usize, String> {
-        let (mount, indexed_paths, unreadable_paths) = st.with_store(|mount, store| {
+        let (mount, indexed_paths, unreadable_paths, initial_pretagged) = st.with_store(|mount, store| {
+            // Drain any pending pre-tags immediately for items already in SQLite
+            let pre_init = locked_drop::drain_pending_pretags(mount, store);
             let mut paths = std::collections::HashSet::<String>::new();
             if let Ok(mut stmt) = store.conn().prepare("SELECT path FROM items") {
                 if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
@@ -5102,7 +5140,7 @@ async fn sync_unindexed_media(state: tauri::State<'_, AppState>) -> Result<usize
                     }
                 }
             }
-            Ok((mount.to_path_buf(), paths, unr))
+            Ok((mount.to_path_buf(), paths, unr, pre_init))
         })?;
 
         const VIDEO_EXTS: &[&str] = &[
@@ -5167,6 +5205,7 @@ async fn sync_unindexed_media(state: tauri::State<'_, AppState>) -> Result<usize
             }
         }
         let mut inserted = 0usize;
+        let mut pretagged = initial_pretagged;
         if !missing.is_empty() {
             for chunk in missing.chunks(32) {
                 if st.active_mount.read().is_none() {
@@ -5205,7 +5244,7 @@ async fn sync_unindexed_media(state: tauri::State<'_, AppState>) -> Result<usize
                 if prepared.is_empty() {
                     continue;
                 }
-                let _ = st.with_store(|_, store| {
+                let _ = st.with_store(|m, store| {
                     store
                         .conn()
                         .execute_batch("SAVEPOINT lb_sync_unidx;")
@@ -5216,11 +5255,14 @@ async fn sync_unindexed_media(state: tauri::State<'_, AppState>) -> Result<usize
                         }
                     }
                     let _ = store.conn().execute_batch("RELEASE SAVEPOINT lb_sync_unidx;");
+                    // Apply matching locked-drop pre-tags immediately after every chunk so items
+                    // never appear in the Library without their user-configured pre-tags.
+                    pretagged += locked_drop::drain_pending_pretags(m, store);
                     Ok(())
                 });
             }
         }
-        let pretagged = st
+        pretagged += st
             .with_store(|m, store| Ok(locked_drop::drain_pending_pretags(m, store)))
             .unwrap_or(0);
         if inserted > 0 || pretagged > 0 {

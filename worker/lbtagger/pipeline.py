@@ -624,6 +624,84 @@ def scan_mount_media(mount_root: Path | str) -> list[tuple[str, str, int, float]
     return results
 
 
+def _drain_pending_pretags(root: Path, db: IndexDB) -> int:
+    """Apply any sealed locked-drop pre-tag manifests (.lockedbooru/pending_pretags/*.json)."""
+    pt_dir = root / ".lockedbooru" / "pending_pretags"
+    if not pt_dir.is_dir():
+        return 0
+    applied_items = 0
+    for mp in sorted(pt_dir.glob("*.json")):
+        if not mp.is_file():
+            continue
+        try:
+            data = json.loads(mp.read_text(encoding="utf-8"))
+        except Exception:
+            try:
+                mp.unlink()
+            except OSError:
+                pass
+            continue
+        raw_tags = data.get("pre_tags") or []
+        shas = data.get("sha256s") or []
+        rels = data.get("rel_paths") or []
+        if not raw_tags or (not shas and not rels):
+            try:
+                mp.unlink()
+            except OSError:
+                pass
+            continue
+        clean_tags: list[tuple[str, str, float, str]] = []
+        for pair in raw_tags:
+            if not isinstance(pair, (list, tuple)) or len(pair) < 2:
+                continue
+            tname = str(pair[0]).strip().lower().replace(" ", "_")
+            tcat = str(pair[1]).strip().lower()
+            if tcat not in ("general", "character", "copyright", "artist"):
+                tcat = "general"
+            if tname and len(tname) <= 100:
+                clean_tags.append((tname, tcat, 1.0, "manual"))
+        if not clean_tags:
+            continue
+
+        matched_ids: set[int] = set()
+        rem_shas: list[str] = []
+        for sha in shas:
+            row = db.conn.execute("SELECT id FROM items WHERE sha256 = ?", (str(sha),)).fetchone()
+            if row:
+                matched_ids.add(int(row[0]))
+            else:
+                rem_shas.append(str(sha))
+        rem_rels: list[str] = []
+        for rel in rels:
+            row = db.conn.execute("SELECT id FROM items WHERE lower(path) = lower(?)", (str(rel),)).fetchone()
+            if row:
+                matched_ids.add(int(row[0]))
+            else:
+                rem_rels.append(str(rel))
+
+        if matched_ids:
+            try:
+                for iid in matched_ids:
+                    db.upsert_item_tags(iid, clean_tags, replace_source=None)
+                    applied_items += 1
+            except Exception:
+                continue
+
+        if not rem_shas and not rem_rels:
+            try:
+                mp.unlink()
+            except OSError:
+                pass
+        elif len(rem_shas) < len(shas) or len(rem_rels) < len(rels):
+            data["sha256s"] = rem_shas
+            data["rel_paths"] = rem_rels
+            try:
+                mp.write_text(json.dumps(data), encoding="utf-8")
+            except OSError:
+                pass
+    return applied_items
+
+
 def run_mount_tag_job(
     mount_root: Path | str,
     hub: ModelHub,
@@ -716,8 +794,13 @@ def run_mount_tag_job(
                         except OSError:
                             pass
                     if imported_any:
+                        _drain_pending_pretags(root, db)
                         db.recompute_all_tag_counts()
                         db.commit()
+
+        if _drain_pending_pretags(root, db) > 0:
+            db.recompute_all_tag_counts()
+            db.commit()
 
         # Filter already-tagged unchanged files and known unreadable files.
         # Files with ONLY `source = 'manual'` pre-tags (no AI `wd`/`given` tags and no `emb` row)
@@ -996,6 +1079,7 @@ def run_mount_tag_job(
             if dirty_series_ids and hasattr(db, "sync_dirty_manga_tags"):
                 db.sync_dirty_manga_tags(dirty_series_ids, recompute_counts=False)
                 dirty_series_ids.clear()
+            _drain_pending_pretags(root, db)
             db.recompute_all_tag_counts()
             db.commit()
 

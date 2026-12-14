@@ -414,6 +414,8 @@ button:disabled { opacity: 0.45; cursor: default; }
 .status-msg { margin-top: 10px; color: var(--muted); font-size: 12.5px; }
 .status-msg.is-error { color: var(--danger); }
 .status-msg:empty { display: none; }
+.unlock-prog { margin-top: 6px; }
+.unlock-prog[hidden] { display: none; }
 .decoy-box {
   margin: 10px 0 12px;
   padding: 10px 12px;

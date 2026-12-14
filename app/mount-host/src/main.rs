@@ -767,7 +767,28 @@ fn handle_open_or_create(
                 merged_rejected: 0,
             };
             if vault.has_pending_drops().unwrap_or(false) {
-                if let Ok(rep) = vault.merge_drops() {
+                let mut last_emit = std::time::Instant::now()
+                    .checked_sub(std::time::Duration::from_secs(1))
+                    .unwrap_or_else(std::time::Instant::now);
+                if let Ok(rep) = vault.merge_drops_with_progress(|done, total, done_bytes, total_bytes| {
+                    if done == 0
+                        || done == total
+                        || last_emit.elapsed() >= std::time::Duration::from_millis(120)
+                    {
+                        last_emit = std::time::Instant::now();
+                        let msg = serde_json::json!({
+                            "progress": true,
+                            "stage": "merging_drops",
+                            "done": done,
+                            "total": total,
+                            "done_bytes": done_bytes,
+                            "total_bytes": total_bytes,
+                        });
+                        let mut out = io::stdout().lock();
+                        let _ = writeln!(out, "{msg}");
+                        let _ = out.flush();
+                    }
+                }) {
                     extra.merged_added = rep.added.len();
                     extra.merged_duplicates = rep.duplicates;
                     extra.merged_rejected = rep.rejected.len();
