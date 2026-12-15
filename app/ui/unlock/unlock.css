@@ -50,6 +50,7 @@ body {
   white-space: nowrap;
   flex-shrink: 0;
 }
+.pending-pill[hidden] { display: none; }
 .or-divider {
   display: flex;
   align-items: center;

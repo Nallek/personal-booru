@@ -1,0 +1,23 @@
+name: Feature Request
+description: Suggest an improvement or new capability for Personal Booru
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem or workflow does this solve?
+      placeholder: "Describe what you're trying to do today and where it falls short."
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      placeholder: "How would you like this to work?"
+    validations:
+      required: true
+  - type: textarea
+    id: privacy
+    attributes:
+      label: Offline / Privacy Considerations (optional)
+      placeholder: "Does this require any network access or store extra metadata?"

@@ -2,7 +2,11 @@
 
 **A private, encrypted, offline-first media library and booru browser for Windows.**
 
-Store images, videos, GIFs, manga series, and interactive Flash/HTML5 games inside single encrypted `.lfb` vault files — mounted strictly in RAM via WinFsp, with local GPU AI tagging, configurable NSFW thumbnail blurring, decoy vaults, and a unified multi-site feed browser.
+Store images, videos, GIFs, manga series, and interactive Flash/HTML5 games inside single encrypted `.lfb` vault files — mounted strictly in RAM via WinFsp, with local GPU AI tagging, configurable thumbnail blurring, decoy vaults, and an opt-in multi-site feed browser.
+
+[![Watch the 68s Demo Video](https://nallek.github.io/personal-booru-demo/poster.jpg)](https://nallek.github.io/personal-booru-demo/)
+
+> **[▶ Watch the 68-second 1080p demo](https://nallek.github.io/personal-booru-demo/)** *(100% SFW showcase — single `.lfb` vault, open-blurred reveal, instant booru search, local GPU tagging, panic decoy switch, and locked blind-drop).*
 
 ---
 
@@ -33,6 +37,12 @@ Grab the latest release from **[GitHub Releases](https://github.com/Nallek/perso
 
 - **`PersonalBooru-vX.Y.Z-win64-setup.exe`** — Standard Windows installer (Start Menu shortcut + `.lfb` double-click file association).
 - **`PersonalBooru-vX.Y.Z-win64-portable.exe`** — Single-file portable app (no install required; embeds all helpers and worker scripts automatically).
+
+### Windows SmartScreen & Verification
+Because Personal Booru is a free, newly released open-source project without a paid EV code-signing certificate yet, Windows SmartScreen may show *"Windows protected your PC"* on early downloads (**More info → Run anyway**). Every release is built transparently by public [GitHub Actions workflows](.github/workflows/release.yml) and ships with `SHA256SUMS.txt` so you can verify the exact binary hash—or build directly from source below.
+
+### Updates (Opt-In, Zero Telemetry)
+Personal Booru makes **zero unsolicited network calls** by default (`auto_check_updates` is off). Whenever you want to check for a new version, open **Settings → Updates → Check for Updates** (or opt into automatic checks) to pull SHA-256 verified updates directly from GitHub Releases.
 
 ### First-Run Components (Handled In-App)
 1. **WinFsp** *(required once)* — If not installed, Personal Booru shows a 1-click **Install WinFsp** banner on the Unlock screen that downloads and launches the official WinFsp installer.

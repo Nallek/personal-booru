@@ -1,0 +1,57 @@
+name: Bug Report
+description: Report a bug, crash, or unexpected behavior in Personal Booru
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue! Please do **not** attach personal vault files (`.lfb`), private media, or private filenames.
+  - type: input
+    id: version
+    attributes:
+      label: Personal Booru Version
+      placeholder: "e.g. v0.7.0 (portable or setup.exe)"
+    validations:
+      required: true
+  - type: dropdown
+    id: distribution
+    attributes:
+      label: Distribution Type
+      options:
+        - Single-file Portable (.exe)
+        - Windows Installer (setup.exe)
+        - Built from source
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Windows Version & GPU
+      placeholder: "e.g. Windows 11 24H2, RTX 3060 Ti (or CPU only)"
+    validations:
+      required: true
+  - type: checkboxes
+    id: components
+    attributes:
+      label: Installed Optional Components
+      options:
+        - label: WinFsp installed
+        - label: FFmpeg installed
+        - label: Local AI Tagger installed (CUDA or CPU)
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      description: Clear steps to trigger the issue.
+      placeholder: |
+        1. Open/create a vault
+        2. Click...
+        3. Observe...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs. Actual Behavior
+    validations:
+      required: true
