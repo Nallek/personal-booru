@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.7.1
+- **AI Tagger Windows Mount Fix**: Fixed a critical regression where Rust's `symlink_metadata().is_dir()` returned `false` on live WinFsp mount reparse points, preventing the AI Tagger from starting (`vault mount is no longer active`).
+- **Viewport-Prioritized Thumbnail Loading & Persistent Vault Cache**: Replaced the FIFO fallback thumbnail queue with an `IntersectionObserver`-gated, viewport-center-prioritized queue (6 image / 2 video workers with `preload="metadata"`), and automatically persist generated thumbnails back into `.imagetagger/thumbs/` inside the vault so deep scrolling stays fast and stays cached across restarts.
+- **Browse Animated Media & Gelbooru Fallback**: Fixed Gelbooru HTML fallback (when no API key is configured) to derive real `.mp4`/`.webm`/`.gif`/full-res URLs with automatic extension fallback; promoted Danbooru ugoira (`zip`) posts to their playable `.webm`/`.mp4` variant; added safe magic-byte MIME sniffing on `/feed/` responses; and aborted outgoing Library thumbnail loaders on tab switch to prevent `media.localhost` socket starvation.
+- **Skip Already-Chaptered Videos**: Batch **Chapter Videos** now automatically skips videos that have already been chaptered (while single-video **Rechapter** from an item's page still forces a fresh pass).
+
 ## v0.7.0 (Open-Source Single-File Release)
 - **True Single-File Portable Executable (`PersonalBooru.exe`)**: Release builds now gzip-embed `lb-mount-host.exe`, `lb-add.exe`, `lb-tagd.exe`, `worker/lbtagger/*.py`, and `requirements.txt` right inside the main binary and extract them automatically on first run.
 - **Windows NSIS Installer (`PersonalBooru-Setup.exe`)**: Registers Start Menu shortcut and `.lfb` file double-click association automatically.

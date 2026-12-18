@@ -13,7 +13,7 @@ members = [
 [workspace.package]
 edition = "2021"
 license = "MIT"
-version = "0.7.0"
+version = "0.7.1"
 repository = "https://github.com/Nallek/personal-booru"
 homepage = "https://github.com/Nallek/personal-booru"
 description = "Private, encrypted, offline-first media library and booru browser for Windows"

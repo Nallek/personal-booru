@@ -313,36 +313,53 @@ pub fn parse_danbooru_json(
         let md5 = json_str(item.get("md5"))
             .map(|s| s.to_ascii_lowercase())
             .filter(|s| !s.is_empty());
-        let file_ext = json_str(item.get("file_ext"))
+        let mut file_ext = json_str(item.get("file_ext"))
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| infer_ext(&file_url));
 
-        // For video posts on Danbooru v2, prefer a lightweight mp4/webm variant as sample_url
-        if matches!(file_ext.to_ascii_lowercase().as_str(), "mp4" | "webm" | "mkv") {
+        // For video & ugoira ("zip") posts on Danbooru v2, prefer a lightweight playable mp4/webm variant.
+        let ext_lc = file_ext.to_ascii_lowercase();
+        if matches!(ext_lc.as_str(), "mp4" | "webm" | "mkv" | "zip") {
+            let mut found_vid: Option<(String, String)> = None;
             if let Some(variants) = item
                 .get("media_asset")
                 .and_then(|m| m.get("variants"))
                 .and_then(|v| v.as_array())
             {
                 for pref in ["sample", "720x720", "original"] {
-                    if let Some(u) = variants.iter().find_map(|v| {
+                    if let Some((vu, ve)) = variants.iter().find_map(|v| {
                         let vt = json_str(v.get("type")).unwrap_or_default();
                         let vu = json_str(v.get("url")).unwrap_or_default();
                         let ve = json_str(v.get("file_ext"))
                             .unwrap_or_default()
                             .to_ascii_lowercase();
                         if vt == pref && matches!(ve.as_str(), "mp4" | "webm") && !vu.is_empty() {
-                            Some(vu)
+                            Some((vu, ve))
                         } else {
                             None
                         }
                     }) {
-                        sample_url = normalize_url(base, &u);
+                        found_vid = Some((normalize_url(base, &vu), ve));
                         break;
                     }
                 }
             }
-            if !sample_url.ends_with(".mp4")
+            if let Some((vid_url, vid_ext)) = found_vid {
+                sample_url = vid_url.clone();
+                if ext_lc == "zip" {
+                    file_url = vid_url;
+                    file_ext = vid_ext;
+                }
+            } else if ext_lc == "zip" {
+                let s_lc = sample_url.to_ascii_lowercase();
+                if s_lc.ends_with(".webm") {
+                    file_url = sample_url.clone();
+                    file_ext = "webm".to_string();
+                } else if s_lc.ends_with(".mp4") {
+                    file_url = sample_url.clone();
+                    file_ext = "mp4".to_string();
+                }
+            } else if !sample_url.ends_with(".mp4")
                 && !sample_url.ends_with(".webm")
                 && !file_url.is_empty()
             {
@@ -664,7 +681,60 @@ pub fn parse_gelbooru_html(
         let md5 = md5_re
             .captures(&preview_url)
             .map(|c| c[1].to_ascii_lowercase());
-        let file_ext = infer_ext(&preview_url);
+        // Gelbooru HTML listings only expose thumbnail_<md5>.jpg, so infer animated/video/full media
+        // from tag metadata + thumbnail path so hover playback, modal previews, and saves work without an API key.
+        let has_tag = |needle: &str| {
+            general_tags
+                .iter()
+                .any(|t| t.eq_ignore_ascii_case(needle))
+        };
+        let is_webm_cls = img_tag.to_ascii_lowercase().contains("webm-border");
+        let is_video_post = is_webm_cls
+            || has_tag("video")
+            || has_tag("mp4")
+            || has_tag("webm")
+            || has_tag("sound");
+        let is_gif_post = !is_video_post
+            && (has_tag("animated_gif") || has_tag("gif"));
+        let is_any_anim = is_video_post || is_gif_post || has_tag("animated");
+
+        let derive_gelbooru_media = |ext: &str| -> Option<String> {
+            let replaced = preview_url
+                .replace("/thumbnails/", "/images/")
+                .replace("/thumbnail_", "/");
+            if replaced == preview_url {
+                return None;
+            }
+            let stem = replaced
+                .rsplit_once('.')
+                .map(|(s, _)| s)
+                .unwrap_or(&replaced);
+            Some(format!("{stem}.{ext}"))
+        };
+
+        let (file_ext, sample_url, file_url) = if is_video_post {
+            if let Some(u) = derive_gelbooru_media("mp4") {
+                ("mp4".to_string(), u.clone(), u)
+            } else {
+                (infer_ext(&preview_url), preview_url.clone(), preview_url.clone())
+            }
+        } else if is_gif_post {
+            if let Some(u) = derive_gelbooru_media("gif") {
+                ("gif".to_string(), u.clone(), u)
+            } else {
+                (infer_ext(&preview_url), preview_url.clone(), preview_url.clone())
+            }
+        } else if is_any_anim {
+            if let Some(u) = derive_gelbooru_media("mp4") {
+                ("mp4".to_string(), u.clone(), u)
+            } else {
+                (infer_ext(&preview_url), preview_url.clone(), preview_url.clone())
+            }
+        } else if let Some(u) = derive_gelbooru_media("jpg") {
+            ("jpg".to_string(), u.clone(), u)
+        } else {
+            (infer_ext(&preview_url), preview_url.clone(), preview_url.clone())
+        };
         let post_url = format!("{}/index.php?page=post&s=view&id={}", base, id);
         let badge = FeedPost::primary_badge(site, &id, &post_url);
 
@@ -679,8 +749,8 @@ pub fn parse_gelbooru_html(
             height: 0,
             file_size: 0,
             file_ext,
-            sample_url: preview_url.clone(),
-            file_url: preview_url.clone(),
+            sample_url,
+            file_url,
             preview_url,
             post_url,
             tags: SiteTags {
@@ -747,36 +817,53 @@ pub fn parse_moebooru_json(
         let md5 = json_str(item.get("md5"))
             .map(|s| s.to_ascii_lowercase())
             .filter(|s| !s.is_empty());
-        let file_ext = json_str(item.get("file_ext"))
+        let mut file_ext = json_str(item.get("file_ext"))
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| infer_ext(&file_url));
 
-        // For video posts on Danbooru v2, prefer a lightweight mp4/webm variant as sample_url
-        if matches!(file_ext.to_ascii_lowercase().as_str(), "mp4" | "webm" | "mkv") {
+        // For video & ugoira ("zip") posts on Danbooru v2, prefer a lightweight playable mp4/webm variant.
+        let ext_lc = file_ext.to_ascii_lowercase();
+        if matches!(ext_lc.as_str(), "mp4" | "webm" | "mkv" | "zip") {
+            let mut found_vid: Option<(String, String)> = None;
             if let Some(variants) = item
                 .get("media_asset")
                 .and_then(|m| m.get("variants"))
                 .and_then(|v| v.as_array())
             {
                 for pref in ["sample", "720x720", "original"] {
-                    if let Some(u) = variants.iter().find_map(|v| {
+                    if let Some((vu, ve)) = variants.iter().find_map(|v| {
                         let vt = json_str(v.get("type")).unwrap_or_default();
                         let vu = json_str(v.get("url")).unwrap_or_default();
                         let ve = json_str(v.get("file_ext"))
                             .unwrap_or_default()
                             .to_ascii_lowercase();
                         if vt == pref && matches!(ve.as_str(), "mp4" | "webm") && !vu.is_empty() {
-                            Some(vu)
+                            Some((vu, ve))
                         } else {
                             None
                         }
                     }) {
-                        sample_url = normalize_url(base, &u);
+                        found_vid = Some((normalize_url(base, &vu), ve));
                         break;
                     }
                 }
             }
-            if !sample_url.ends_with(".mp4")
+            if let Some((vid_url, vid_ext)) = found_vid {
+                sample_url = vid_url.clone();
+                if ext_lc == "zip" {
+                    file_url = vid_url;
+                    file_ext = vid_ext;
+                }
+            } else if ext_lc == "zip" {
+                let s_lc = sample_url.to_ascii_lowercase();
+                if s_lc.ends_with(".webm") {
+                    file_url = sample_url.clone();
+                    file_ext = "webm".to_string();
+                } else if s_lc.ends_with(".mp4") {
+                    file_url = sample_url.clone();
+                    file_ext = "mp4".to_string();
+                }
+            } else if !sample_url.ends_with(".mp4")
                 && !sample_url.ends_with(".webm")
                 && !file_url.is_empty()
             {

@@ -615,6 +615,33 @@ impl FeedClient {
                     }
                 }
             }
+            // Gelbooru HTML-fallback derived /images/ URLs may use a different actual extension
+            // (e.g. .webm instead of .mp4, or .png/.jpeg/.webp instead of .jpg).
+            if fetched.is_none() && url.contains(".gelbooru.com/images/") {
+                if let Some((stem, cur_ext)) = url.rsplit_once('.') {
+                    let cur_lc = cur_ext.to_ascii_lowercase();
+                    let alts: &[&str] = match cur_lc.as_str() {
+                        "mp4" => &["webm", "gif", "webp", "jpg", "png"],
+                        "webm" => &["mp4", "gif", "webp", "jpg", "png"],
+                        "gif" => &["mp4", "webm", "webp", "jpg", "png"],
+                        "jpg" | "jpeg" => &["png", "jpeg", "webp", "gif", "mp4", "webm"],
+                        _ => &["png", "jpg", "jpeg", "webp", "gif", "mp4", "webm"],
+                    };
+                    for alt in alts {
+                        if *alt == cur_lc {
+                            continue;
+                        }
+                        let cand = format!("{stem}.{alt}");
+                        if let Ok(ok) = self
+                            .fetch_bytes(&cand, referer.as_deref(), MAX_FETCH_BYTES)
+                            .or_else(|_| self.fetch_bytes(&cand, None, MAX_FETCH_BYTES))
+                        {
+                            fetched = Some(ok);
+                            break;
+                        }
+                    }
+                }
+            }
             let (mime, bytes) = fetched?;
             if self.cache.put_with_key(key.to_string(), mime.clone(), bytes) {
                 if let Some(arc) = self.cache.get_arc(key) {
@@ -646,7 +673,35 @@ impl FeedClient {
         } else {
             MAX_FETCH_BYTES
         };
-        self.fetch_bytes(url, referer, limit)
+        let res = self.fetch_bytes(url, referer, limit);
+        if res.is_ok() {
+            return res;
+        }
+        if url.contains(".gelbooru.com/images/") {
+            if let Some((stem, cur_ext)) = url.rsplit_once('.') {
+                let cur_lc = cur_ext.to_ascii_lowercase();
+                let alts: &[&str] = match cur_lc.as_str() {
+                    "mp4" => &["webm", "gif", "webp", "jpg", "png"],
+                    "webm" => &["mp4", "gif", "webp", "jpg", "png"],
+                    "gif" => &["mp4", "webm", "webp", "jpg", "png"],
+                    "jpg" | "jpeg" => &["png", "jpeg", "webp", "gif", "mp4", "webm"],
+                    _ => &["png", "jpg", "jpeg", "webp", "gif", "mp4", "webm"],
+                };
+                for alt in alts {
+                    if *alt == cur_lc {
+                        continue;
+                    }
+                    let cand = format!("{stem}.{alt}");
+                    if let Ok(ok) = self
+                        .fetch_bytes(&cand, referer, limit)
+                        .or_else(|_| self.fetch_bytes(&cand, None, limit))
+                    {
+                        return Ok(ok);
+                    }
+                }
+            }
+        }
+        res
     }
 
     /// Fetches chapters & page URLs for a remote manga / doujinshi item.

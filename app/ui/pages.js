@@ -19,20 +19,30 @@
     return base + prefix + "/" + encodeURIComponent(rel).replace(/%2F/g, "/");
   }
 
-  // ---- In-Memory Thumbnail Cache & Concurrency-Capped Fallback Generator ----
-  // Prevents untagged videos/high-res images from exhausting Chromium's media/socket pool
-  // and keeps generated thumbnails instant across tab switches (100% RAM-only, cleared on lock).
+  // ---- In-Memory Thumbnail Cache & Viewport-Prioritized Fallback Generator ----
+  // Prevents untagged videos/high-res images from exhausting Chromium's media/socket pool,
+  // prioritizes tiles currently visible in the viewport (never stalls behind off-screen tiles),
+  // and persists generated 360px JPEG thumbnails back into .imagetagger/thumbs/<sha>.jpg.
   const MEM_THUMB_CAP = 1200;
   const memThumbCache = new Map(); // thumbSha -> blobUrl
   const knownMissingThumbs = new Set();
-  const hoverFramesCache = new Map(); // itemId -> Array<{thumb: string|null, file: string}> // thumbSha whose /thumb/<sha>.jpg returned 404
+  const hoverFramesCache = new Map(); // itemId -> Array<{thumb: string|null, file: string}>
   const imgFallbackQ = [];
   let imgFallbackActive = 0;
-  const MAX_IMG_FALLBACKS = 4;
+  const MAX_IMG_FALLBACKS = 6;
+  const activeFallbackAbortFns = new Set();
   const vidFallbackQ = [];
-  let vidFallbackActive = false;
-  let sharedThumbCanvas = null;
-  let sharedThumbVideo = null;
+  let vidFallbackActive = 0;
+  const MAX_VID_FALLBACKS = 2;
+  const vidPool = [];
+  const deferredThumbJobs = new WeakMap(); // imgEl -> job
+  const queuedThumbEls = new WeakSet();
+  let thumbVisibilityObserver = null;
+  const persistThumbQ = [];
+  let persistThumbActive = 0;
+  const MAX_PERSIST_THUMBS = 2;
+  const persistThumbInFlight = new Set();
+  const persistedThumbShas = new Set();
 
   function cacheMemThumb(sha, blobUrl) {
     if (!sha || !blobUrl) return;
@@ -63,30 +73,173 @@
     return url;
   }
 
+  function pumpPersistThumbQueue() {
+    const tauriInvoke = window.__TAURI__ && window.__TAURI__.core ? window.__TAURI__.core.invoke : null;
+    if (!tauriInvoke || IS_STANDBY) {
+      persistThumbQ.length = 0;
+      return;
+    }
+    while (persistThumbActive < MAX_PERSIST_THUMBS && persistThumbQ.length > 0) {
+      const item = persistThumbQ.shift();
+      if (!item || !item.sha || !item.blob || persistedThumbShas.has(item.sha)) continue;
+      persistThumbActive++;
+      const finish = () => {
+        persistThumbInFlight.delete(item.sha);
+        persistThumbActive--;
+        pumpPersistThumbQueue();
+      };
+      try {
+        const reader = new FileReader();
+        reader.onloadend = () => {
+          const dataUrl = typeof reader.result === "string" ? reader.result : "";
+          if (!dataUrl) { finish(); return; }
+          tauriInvoke("save_thumb_cache", { sha256: item.sha, jpegBase64: dataUrl })
+            .then(() => {
+              persistedThumbShas.add(item.sha);
+              knownMissingThumbs.delete(item.sha);
+            })
+            .catch(() => {})
+            .finally(finish);
+        };
+        reader.onerror = finish;
+        reader.readAsDataURL(item.blob);
+      } catch (_) {
+        finish();
+      }
+    }
+  }
+
+  function persistGeneratedThumb(sha, blob) {
+    if (IS_STANDBY || !sha || sha.length !== 64 || !blob) return;
+    if (persistedThumbShas.has(sha) || persistThumbInFlight.has(sha)) return;
+    if (!window.__TAURI__ || !window.__TAURI__.core || !window.__TAURI__.core.invoke) return;
+    persistThumbInFlight.add(sha);
+    persistThumbQ.push({ sha, blob });
+    pumpPersistThumbQueue();
+  }
+
   function downscaleToBlobUrl(sourceEl, srcW, srcH, cb) {
     try {
       const maxDim = 360;
       const scale = Math.min(1, maxDim / Math.max(1, srcW, srcH));
       const tw = Math.max(1, Math.round(srcW * scale));
       const th = Math.max(1, Math.round(srcH * scale));
-      if (!sharedThumbCanvas) sharedThumbCanvas = document.createElement("canvas");
-      sharedThumbCanvas.width = tw;
-      sharedThumbCanvas.height = th;
-      const g = sharedThumbCanvas.getContext("2d");
-      if (!g) { cb(null); return; }
+      const c = document.createElement("canvas");
+      c.width = tw;
+      c.height = th;
+      const g = c.getContext("2d");
+      if (!g) { cb(null, null); return; }
       g.drawImage(sourceEl, 0, 0, tw, th);
-      sharedThumbCanvas.toBlob((blob) => {
-        if (!blob) { cb(null); return; }
-        cb(URL.createObjectURL(blob));
+      c.toBlob((blob) => {
+        if (!blob) { cb(null, null); return; }
+        cb(URL.createObjectURL(blob), blob);
       }, "image/jpeg", 0.82);
     } catch (_) {
-      cb(null);
+      cb(null, null);
     }
+  }
+
+  function isNearViewport(el, marginPx) {
+    if (!el || !el.isConnected) return false;
+    const rect = el.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) return false;
+    const vh = window.innerHeight || 900;
+    return rect.bottom >= -marginPx && rect.top <= vh + marginPx;
+  }
+
+  function ensureThumbObserver() {
+    if (thumbVisibilityObserver || !window.IntersectionObserver) return thumbVisibilityObserver;
+    thumbVisibilityObserver = new IntersectionObserver((entries) => {
+      let addedImg = false;
+      let addedVid = false;
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        const el = entry.target;
+        const job = deferredThumbJobs.get(el);
+        thumbVisibilityObserver.unobserve(el);
+        if (!job) continue;
+        deferredThumbJobs.delete(el);
+        if (!el.isConnected) continue;
+        const hit = getMemThumb(job.sha);
+        if (hit) {
+          el.src = hit;
+          continue;
+        }
+        if (queuedThumbEls.has(el)) continue;
+        queuedThumbEls.add(el);
+        if (job.isVideo) {
+          vidFallbackQ.push(job);
+          addedVid = true;
+        } else {
+          imgFallbackQ.push(job);
+          addedImg = true;
+        }
+      }
+      if (addedImg) { reportThumbActivity(); pumpImgFallbackQueue(); }
+      if (addedVid) { reportThumbActivity(); pumpVidFallbackQueue(); }
+    }, { root: null, rootMargin: "350px 0px", threshold: 0 });
+    return thumbVisibilityObserver;
+  }
+
+  function parkDeferredThumb(job) {
+    if (!job || !job.imgEl || !job.imgEl.isConnected) return;
+    deferredThumbJobs.set(job.imgEl, job);
+    const obs = ensureThumbObserver();
+    if (obs) {
+      obs.observe(job.imgEl);
+    } else {
+      // Fallback if IntersectionObserver unavailable
+      queuedThumbEls.add(job.imgEl);
+      if (job.isVideo) vidFallbackQ.push(job);
+      else imgFallbackQ.push(job);
+    }
+  }
+
+  // Picks the tile closest to the viewport center, immediately re-parking any tiles
+  // that scrolled far off-screen so rapid scrolling never leaves visible tiles stuck in a FIFO backlog.
+  function pickClosestVisibleJob(queue) {
+    const vh = window.innerHeight || 900;
+    const center = vh * 0.5;
+    let bestIdx = -1;
+    let bestScore = Infinity;
+    for (let i = queue.length - 1; i >= 0; i--) {
+      const job = queue[i];
+      if (!job || !job.imgEl || !job.imgEl.isConnected) {
+        queue.splice(i, 1);
+        continue;
+      }
+      const hit = getMemThumb(job.sha);
+      if (hit) {
+        job.imgEl.src = hit;
+        queuedThumbEls.delete(job.imgEl);
+        queue.splice(i, 1);
+        continue;
+      }
+      const rect = job.imgEl.getBoundingClientRect();
+      if ((rect.width === 0 && rect.height === 0) || rect.bottom < -500 || rect.top > vh + 500) {
+        queuedThumbEls.delete(job.imgEl);
+        queue.splice(i, 1);
+        parkDeferredThumb(job);
+        continue;
+      }
+      const mid = (rect.top + rect.bottom) * 0.5;
+      const dist = Math.abs(mid - center);
+      const visible = rect.bottom >= 0 && rect.top <= vh;
+      const score = visible ? dist : (10000 + dist);
+      if (score < bestScore) {
+        bestScore = score;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx < 0) return null;
+    const picked = queue.splice(bestIdx, 1)[0];
+    if (picked && picked.imgEl) queuedThumbEls.delete(picked.imgEl);
+    return picked;
   }
 
   function reportThumbActivity() {
     if (!window.LBSetActivity) return;
-    const rem = imgFallbackQ.length + imgFallbackActive + vidFallbackQ.length + (vidFallbackActive ? 1 : 0);
+    const rem = imgFallbackQ.length + imgFallbackActive + vidFallbackQ.length + vidFallbackActive;
     if (rem > 0) {
       window.LBSetActivity("thumbs", {
         prio: 20,
@@ -101,19 +254,18 @@
 
   function pumpImgFallbackQueue() {
     while (imgFallbackActive < MAX_IMG_FALLBACKS && imgFallbackQ.length > 0) {
-      const job = imgFallbackQ.shift();
-      if (!job || !job.imgEl || !job.imgEl.isConnected) continue;
-      const hit = getMemThumb(job.sha);
-      if (hit) {
-        job.imgEl.src = hit;
-        continue;
-      }
+      const job = pickClosestVisibleJob(imgFallbackQ);
+      if (!job) break;
       imgFallbackActive++;
       reportThumbActivity();
       const loader = new Image();
       loader.decoding = "async";
       loader.crossOrigin = "anonymous";
+      let imgFinished = false;
       const done = (finalUrl) => {
+        if (imgFinished) return;
+        imgFinished = true;
+        activeFallbackAbortFns.delete(abortImg);
         if (finalUrl && job.imgEl.isConnected) {
           job.imgEl.src = finalUrl;
         }
@@ -124,14 +276,17 @@
         reportThumbActivity();
         pumpImgFallbackQueue();
       };
+      const abortImg = () => done(null);
+      activeFallbackAbortFns.add(abortImg);
       loader.onload = () => {
         if (!job.imgEl.isConnected) { done(null); return; }
         const nw = loader.naturalWidth || 0;
         const nh = loader.naturalHeight || 0;
         if (nw > 0 && nh > 0) {
-          downscaleToBlobUrl(loader, nw, nh, (blobUrl) => {
+          downscaleToBlobUrl(loader, nw, nh, (blobUrl, blob) => {
             if (blobUrl) {
               cacheMemThumb(job.sha, blobUrl);
+              if (blob) persistGeneratedThumb(job.sha, blob);
               done(blobUrl);
             } else {
               done(job.url);
@@ -147,70 +302,84 @@
     reportThumbActivity();
   }
 
+  function borrowThumbVideo() {
+    if (vidPool.length > 0) return vidPool.pop();
+    const v = document.createElement("video");
+    v.muted = true;
+    v.playsInline = true;
+    v.preload = "metadata";
+    v.crossOrigin = "anonymous";
+    return v;
+  }
+
+  function releaseThumbVideo(v) {
+    try {
+      v.pause();
+      v.removeAttribute("src");
+      v.load();
+    } catch (_) {}
+    if (vidPool.length < MAX_VID_FALLBACKS) {
+      vidPool.push(v);
+    }
+  }
+
   function pumpVidFallbackQueue() {
-    if (vidFallbackActive) return;
-    while (vidFallbackQ.length > 0) {
-      const job = vidFallbackQ.shift();
-      if (!job || !job.imgEl || !job.imgEl.isConnected) continue;
-      const hit = getMemThumb(job.sha);
-      if (hit) {
-        job.imgEl.src = hit;
-        continue;
-      }
-      vidFallbackActive = true;
+    while (vidFallbackActive < MAX_VID_FALLBACKS && vidFallbackQ.length > 0) {
+      const job = pickClosestVisibleJob(vidFallbackQ);
+      if (!job) break;
+      vidFallbackActive++;
       reportThumbActivity();
-      if (!sharedThumbVideo) {
-        sharedThumbVideo = document.createElement("video");
-        sharedThumbVideo.muted = true;
-        sharedThumbVideo.playsInline = true;
-        sharedThumbVideo.preload = "auto";
-        sharedThumbVideo.crossOrigin = "anonymous";
-      }
-      const v = sharedThumbVideo;
+      const v = borrowThumbVideo();
       let finished = false;
-      const cleanup = (blobUrl) => {
+      let seekTimer = null;
+      const cleanup = (blobUrl, blob) => {
         if (finished) return;
         finished = true;
+        activeFallbackAbortFns.delete(abortVid);
         clearTimeout(timer);
+        if (seekTimer) clearTimeout(seekTimer);
         v.onloadeddata = null;
         v.onseeked = null;
         v.onerror = null;
-        try {
-          v.pause();
-          v.removeAttribute("src");
-          v.load();
-        } catch (_) {}
+        releaseThumbVideo(v);
         if (blobUrl) {
           cacheMemThumb(job.sha, blobUrl);
+          if (blob) persistGeneratedThumb(job.sha, blob);
           if (job.imgEl.isConnected) job.imgEl.src = blobUrl;
         }
-        vidFallbackActive = false;
+        vidFallbackActive--;
         reportThumbActivity();
         setTimeout(pumpVidFallbackQueue, 0);
       };
+      const abortVid = () => cleanup(null, null);
+      activeFallbackAbortFns.add(abortVid);
       const captureFrame = () => {
+        if (finished) return;
+        if (seekTimer) { clearTimeout(seekTimer); seekTimer = null; }
         const vw = v.videoWidth || 0;
         const vh = v.videoHeight || 0;
         if (vw > 0 && vh > 0) {
-          downscaleToBlobUrl(v, vw, vh, (blobUrl) => cleanup(blobUrl));
+          downscaleToBlobUrl(v, vw, vh, (blobUrl, blob) => cleanup(blobUrl, blob));
         } else {
-          cleanup(null);
+          cleanup(null, null);
         }
       };
-      const timer = setTimeout(() => cleanup(null), 4000);
+      const timer = setTimeout(() => cleanup(null, null), 3500);
       v.onloadeddata = () => {
-        if (!job.imgEl.isConnected) { cleanup(null); return; }
+        if (finished) return;
+        if (!job.imgEl.isConnected) { cleanup(null, null); return; }
         const dur = Number(v.duration);
         if (isFinite(dur) && dur > 0.35) {
           v.onseeked = captureFrame;
+          // If seeking stalls on a long/unindexed video, fall back quickly to the loaded first frame
+          seekTimer = setTimeout(captureFrame, 1200);
           try { v.currentTime = Math.min(0.25, dur * 0.1); } catch (_) { captureFrame(); }
         } else {
           captureFrame();
         }
       };
-      v.onerror = () => cleanup(null);
+      v.onerror = () => cleanup(null, null);
       v.src = job.url;
-      return;
     }
     reportThumbActivity();
   }
@@ -222,21 +391,43 @@
       imgEl.src = hit;
       return;
     }
-    if (isVideo) {
-      vidFallbackQ.push({ sha, url, imgEl });
+    if (queuedThumbEls.has(imgEl)) return;
+    const job = { sha, url, isVideo: !!isVideo, imgEl };
+    if (!IS_STANDBY && window.IntersectionObserver && !isNearViewport(imgEl, 350)) {
+      parkDeferredThumb(job);
+      return;
+    }
+    queuedThumbEls.add(imgEl);
+    if (job.isVideo) {
+      vidFallbackQ.push(job);
       reportThumbActivity();
       pumpVidFallbackQueue();
     } else {
-      imgFallbackQ.push({ sha, url, imgEl });
+      imgFallbackQ.push(job);
       reportThumbActivity();
       pumpImgFallbackQueue();
     }
   }
 
   function cancelPendingThumbs(containerEl) {
-    // Drop queued fallback jobs from the outgoing view
+    // Drop queued fallback jobs and deferred viewport observations from the outgoing view
+    for (const job of imgFallbackQ) {
+      if (job && job.imgEl) queuedThumbEls.delete(job.imgEl);
+    }
+    for (const job of vidFallbackQ) {
+      if (job && job.imgEl) queuedThumbEls.delete(job.imgEl);
+    }
     imgFallbackQ.length = 0;
     vidFallbackQ.length = 0;
+    // Immediately abort any active in-flight fallback Image/video loaders so Chromium's
+    // 6-socket media.localhost pool is 100% free for the incoming page (e.g. Browse).
+    for (const abortFn of Array.from(activeFallbackAbortFns)) {
+      try { abortFn(); } catch (_) {}
+    }
+    if (thumbVisibilityObserver) {
+      try { thumbVisibilityObserver.disconnect(); } catch (_) {}
+      thumbVisibilityObserver = null;
+    }
     reportThumbActivity();
     // Abort still-loading images inside the outgoing view so media.localhost sockets free up instantly
     if (containerEl) {
@@ -250,6 +441,7 @@
 
   function invalidateThumbCache() {
     knownMissingThumbs.clear();
+    persistedThumbShas.clear();
     for (const url of memThumbCache.values()) {
       try { URL.revokeObjectURL(url); } catch (_) {}
     }

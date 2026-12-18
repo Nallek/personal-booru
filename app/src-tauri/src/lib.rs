@@ -2951,6 +2951,56 @@ async fn capture_bundle_screenshot(
 }
 
 #[tauri::command]
+async fn save_thumb_cache(
+    state: tauri::State<'_, AppState>,
+    sha256: String,
+    jpeg_base64: String,
+) -> Result<bool, String> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<bool, String> {
+        let sha = sha256.trim().to_ascii_lowercase();
+        if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("invalid sha256".into());
+        }
+        let raw_b64 = jpeg_base64
+            .trim()
+            .strip_prefix("data:image/jpeg;base64,")
+            .unwrap_or(jpeg_base64.trim());
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(raw_b64)
+            .map_err(|e| format!("invalid base64 jpeg: {e}"))?;
+        if bytes.len() < 32 || bytes.len() > 256 * 1024 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
+            return Err("invalid JPEG thumbnail".into());
+        }
+        // Read active mount directly without acquiring SQLite store_lock so UI queries never contend.
+        let mount = {
+            let g = state.inner.lock();
+            g.host
+                .as_ref()
+                .map(|h| h.mount_path.clone())
+                .ok_or_else(|| "library is locked".to_string())?
+        };
+        let thumbs_dir = mount.join(".imagetagger").join("thumbs");
+        std::fs::create_dir_all(&thumbs_dir).map_err(|e| e.to_string())?;
+        for ext in ["jpg", "png", "webp", "svg"] {
+            if thumbs_dir.join(format!("{sha}.{ext}")).is_file() {
+                return Ok(false);
+            }
+        }
+        let dst = thumbs_dir.join(format!("{sha}.jpg"));
+        let tmp = thumbs_dir.join(format!(".{sha}.tmp.jpg"));
+        if std::fs::write(&tmp, &bytes).is_ok() && std::fs::rename(&tmp, &dst).is_ok() {
+            return Ok(true);
+        }
+        let _ = std::fs::remove_file(&tmp);
+        std::fs::write(&dst, &bytes).map_err(|e| e.to_string())?;
+        Ok(true)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn save_bundle_screenshot_png_b64(
     state: tauri::State<'_, AppState>,
     item_id: i64,
@@ -5878,8 +5928,10 @@ pub fn run() {
             tauri::async_runtime::spawn_blocking(move || {
                 if let Some(key) = uri_path.strip_prefix("/feed/") {
                     let resp = if let Some(asset) = proto.feed_mgr.get_or_fetch_media_arc(key) {
-                        // Strict MIME allowlist for remote untrusted feed bytes (never serve SVG/HTML/JS inline!)
-                        let safe_mime = {
+                        // Strict MIME allowlist for remote untrusted feed bytes (never serve SVG/HTML/JS inline!).
+                        // If a CDN returns application/octet-stream, sniff safe binary media magic bytes so
+                        // `X-Content-Type-Options: nosniff` never blocks valid images/videos from rendering.
+                        let safe_mime: &str = {
                             let m = asset.mime.to_ascii_lowercase();
                             if (m.starts_with("image/") && m != "image/svg+xml")
                                 || m.starts_with("video/")
@@ -5887,7 +5939,27 @@ pub fn run() {
                             {
                                 asset.mime.as_str()
                             } else {
-                                "application/octet-stream"
+                                let b = asset.bytes.as_slice();
+                                if b.len() >= 3 && b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF {
+                                    "image/jpeg"
+                                } else if b.len() >= 8 && &b[..8] == b"\x89PNG\r\n\x1a\n" {
+                                    "image/png"
+                                } else if b.len() >= 6 && (&b[..6] == b"GIF87a" || &b[..6] == b"GIF89a") {
+                                    "image/gif"
+                                } else if b.len() >= 12 && &b[..4] == b"RIFF" && &b[8..12] == b"WEBP" {
+                                    "image/webp"
+                                } else if b.len() >= 4 && &b[..4] == b"\x1A\x45\xDF\xA3" {
+                                    "video/webm"
+                                } else if b.len() >= 12 && &b[4..8] == b"ftyp" {
+                                    let brand = &b[8..12];
+                                    if brand == b"avif" || brand == b"avis" {
+                                        "image/avif"
+                                    } else {
+                                        "video/mp4"
+                                    }
+                                } else {
+                                    "application/octet-stream"
+                                }
                             }
                         };
                         let total = asset.bytes.len();
@@ -6247,6 +6319,7 @@ pub fn run() {
             set_bundle_entry,
             set_bundle_cover_dialog,
             capture_bundle_screenshot,
+            save_thumb_cache,
             save_bundle_screenshot_png_b64,
             list_swfs_needing_cover,
             delete_bundle_screenshot,

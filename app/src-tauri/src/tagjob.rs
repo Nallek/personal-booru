@@ -477,14 +477,24 @@ impl JobManager {
 
                 let spawn_worker = |mroot: &PathBuf| -> Result<WarmWorker, String> {
                     // Never recreate a mount directory on plain NTFS after vault lock/unmount!
+                    // Note: Rust's symlink_metadata().is_dir() returns false for Windows reparse/mount points,
+                    // so inspect raw Win32 attributes (DIRECTORY | REPARSE_POINT) and verify metadata() resolves.
                     #[cfg(windows)]
                     {
                         use std::os::windows::fs::MetadataExt;
+                        const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0010;
                         const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-                        let is_live = std::fs::symlink_metadata(mroot)
-                            .map(|m| m.is_dir() && (m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+                        let is_reparse_dir = std::fs::symlink_metadata(mroot)
+                            .map(|m| {
+                                let a = m.file_attributes();
+                                (a & FILE_ATTRIBUTE_DIRECTORY) != 0
+                                    && (a & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+                            })
                             .unwrap_or(false);
-                        if !is_live {
+                        let resolves_dir = std::fs::metadata(mroot)
+                            .map(|m| m.is_dir())
+                            .unwrap_or(false);
+                        if !is_reparse_dir || !resolves_dir {
                             return Err("vault mount is no longer active".into());
                         }
                     }

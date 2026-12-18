@@ -542,24 +542,46 @@ def run_chapters_pass(
 
     root = Path(mount_root)
     _emit("detail", detail="Finding videos in library…")
+    skipped_already = 0
     if item_id is not None:
         rows = db.conn.execute(
             "SELECT id, path, duration FROM items WHERE id = ? AND kind = 'video'",
             (item_id,),
         ).fetchall()
     else:
+        total_all = int(
+            db.conn.execute("SELECT COUNT(*) FROM items WHERE kind = 'video'").fetchone()[0]
+        )
         rows = db.conn.execute(
-            "SELECT id, path, duration FROM items WHERE kind = 'video' ORDER BY id ASC"
+            """
+            SELECT id, path, duration
+            FROM items
+            WHERE kind = 'video'
+              AND id NOT IN (SELECT item_id FROM curves)
+              AND id NOT IN (SELECT item_id FROM bookmarks WHERE auto = 1)
+            ORDER BY id ASC
+            """
         ).fetchall()
+        skipped_already = max(0, total_all - len(rows))
 
     total_videos = len(rows)
     _emit("total", total=total_videos, unit="videos")
     _emit("progress", done=0, total=total_videos)
     if total_videos == 0:
-        _emit("log", message="No videos found in library to chapter.")
-        return {"videos": 0, "chapters": 0}
+        if skipped_already > 0:
+            _emit(
+                "log",
+                message=f"All {skipped_already} video{'s' if skipped_already != 1 else ''} are already chaptered.",
+            )
+        else:
+            _emit("log", message="No videos found in library to chapter.")
+        return {"videos": 0, "chapters": 0, "skipped": skipped_already}
 
-    _emit("log", message=f"Found {total_videos} video{'s' if total_videos != 1 else ''} to chapter")
+    skip_note = f" ({skipped_already} already chaptered, skipped)" if skipped_already > 0 else ""
+    _emit(
+        "log",
+        message=f"Found {total_videos} video{'s' if total_videos != 1 else ''} to chapter{skip_note}",
+    )
 
     videos_done = 0
     chapters_added = 0
@@ -586,8 +608,9 @@ def run_chapters_pass(
         )
         if stop_check and stop_check():
             break
-        if len(curve) > 0:
-            db.upsert_curve(vid_id, SAMPLE_DT, curve)
+        # Always record a curves row (even empty for very short/single-scene clips) so future
+        # batch Chapter Videos runs skip already-processed videos instead of re-analyzing them.
+        db.upsert_curve(vid_id, SAMPLE_DT, curve)
         added = db.upsert_auto_bookmarks(vid_id, chapters, guard_s=1.0)
         chapters_added += added
         db.commit()
@@ -608,4 +631,4 @@ def run_chapters_pass(
             message=f"{fname}: {len(chapters)} scene cut{'s' if len(chapters) != 1 else ''} detected ({vid_s:.1f}s)",
         )
 
-    return {"videos": videos_done, "chapters": chapters_added}
+    return {"videos": videos_done, "chapters": chapters_added, "skipped": skipped_already}
